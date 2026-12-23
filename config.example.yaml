@@ -1,0 +1,189 @@
+# =============================================================================
+# Research Radar — Configuration Template
+# =============================================================================
+# Copy to `config.yaml` (or run `research-radar init`) and customize.
+# All API keys, webhook URLs, and passwords MUST live in `.env` or environment
+# variables—referenced below via `*_env` fields or `${ENV_VAR}` placeholders.
+
+app:
+  name: "AI 热点日报"
+  language: "zh-CN"          # zh-CN | en
+  timezone: "Asia/Shanghai"
+  data_dir: "./data"
+  window_days: 7             # Drop items older than N days
+  recent_hours: 48           # Prefer items published within N hours
+  dedup_days: 30             # Remember pushed items for N days to avoid repeats
+
+# -----------------------------------------------------------------------------
+# 1. Research Domains & Topics (关键词、排除词、分类权重)
+# -----------------------------------------------------------------------------
+# Leave `topics: []` to monitor all items from your configured sources without
+# keyword filtering. When topics are configured, matching items are scored,
+# tagged, and routed to matching Obsidian Topic pages.
+topics:
+  - id: "agents"
+    name: "AI Agents & Reasoning"
+    keywords:
+      - "agent"
+      - "reasoning"
+      - "tool use"
+      - "planning"
+      - "reinforcement learning"
+    exclude_keywords: []
+    max_items: 6
+    tags: ["ai/agents"]
+    wiki_folder: "Topics"
+
+  - id: "llm-systems"
+    name: "LLM Architecture & Systems"
+    keywords:
+      - "transformer"
+      - "inference"
+      - "quantization"
+      - "vllm"
+      - "diffusion"
+      - "lora"
+    exclude_keywords: []
+    max_items: 6
+    tags: ["ai/systems"]
+    wiki_folder: "Topics"
+
+# -----------------------------------------------------------------------------
+# 2. Information Sources (ArXiv / RSS / Web)
+# -----------------------------------------------------------------------------
+sources:
+  - id: "arxiv-core"
+    type: "arxiv"
+    name: "ArXiv"
+    enabled: true
+    categories: ["cs.AI", "cs.LG", "cs.CL"]
+    query: ""                # Optional extra arXiv API keyword query
+    max_items_per_cat: 12
+    prefer_new: true         # Prefer Announce Type: new over cross-lists
+
+  - id: "openai-blog"
+    type: "rss"
+    name: "OpenAI Blog"
+    enabled: true
+    url: "https://openai.com/news/rss.xml"
+    max_items: 10
+
+  - id: "huggingface-blog"
+    type: "rss"
+    name: "Hugging Face Blog"
+    enabled: false
+    url: "https://huggingface.co/blog/feed.xml"
+    max_items: 10
+
+  - id: "anthropic-news"
+    type: "web"
+    name: "Anthropic News"
+    enabled: false
+    url: "https://www.anthropic.com/news"
+    link_pattern: "/news/"
+    max_items: 10
+
+# -----------------------------------------------------------------------------
+# 3. LLM Configuration (OpenAI-compatible & Native Anthropic)
+# -----------------------------------------------------------------------------
+# Supported presets:
+#   openai | deepseek | qwen | claude | gemini | ollama | openrouter | custom
+# Setting `enabled: false` falls back to rule-based formatting (no API calls).
+llm:
+  enabled: true
+  provider: "deepseek"
+  protocol: "openai"         # openai | anthropic
+  base_url: "https://api.deepseek.com/v1"
+  model: "deepseek-chat"
+  api_key_env: "LLM_API_KEY"
+  temperature: 0.3
+  max_tokens: 2500
+  timeout: 120
+  highlights_count: 3
+  items_per_section: 4
+  custom_prompt: ""          # Optional extra instructions for the summarizer
+
+# -----------------------------------------------------------------------------
+# 4. Scheduling (Fetch Time / Interval / Send Time)
+# -----------------------------------------------------------------------------
+schedule:
+  # combined: fetch + summarize + obsidian + notify in one run at send.times
+  # split: fetch on fetch.times/interval_minutes, then summarize & send on send.times
+  mode: "combined"
+  fetch:
+    times: ["08:30"]         # Daily HH:MM times (used when mode=split)
+    interval_minutes: null   # Optional polling interval in minutes, e.g. 360
+  send:
+    times: ["09:00"]         # Daily HH:MM delivery times
+  backend: "auto"            # auto | launchd | cron | windows | daemon
+
+# -----------------------------------------------------------------------------
+# 5. Obsidian Knowledge Base (Optional LLM Wiki Mode)
+# -----------------------------------------------------------------------------
+obsidian:
+  enabled: false
+  vault_path: "${OBSIDIAN_VAULT_PATH}"
+  root_folder: "Research Radar"
+  # full_wiki: Index.md + Daily/YYYY-MM-DD.md + Topics/<Topic>.md + Items/<slug>.md
+  # topic_wiki: Index.md + Daily/YYYY-MM-DD.md + Topics/<Topic>.md (inline summaries)
+  # daily_only: Daily/YYYY-MM-DD.md only
+  write_mode: "full_wiki"
+  dedup_by: "canonical_id"   # canonical_id | url
+  update_index: true
+  default_tags: ["research-radar"]
+
+# -----------------------------------------------------------------------------
+# 6. Notification Channels (Pluggable)
+# -----------------------------------------------------------------------------
+notifiers:
+  - id: "feishu-bot"
+    type: "feishu_webhook"
+    enabled: false
+    webhook_url_env: "FEISHU_WEBHOOK_URL"
+    secret_env: "FEISHU_WEBHOOK_SECRET"
+    format: "post"           # post (recommended native rich text) | text
+
+  - id: "feishu-lark-cli"
+    type: "feishu_lark_cli"
+    enabled: false
+    chat_id_env: "FEISHU_CHAT_ID"
+    cli_path: "lark-cli"
+
+  - id: "wecom-bot"
+    type: "wecom"
+    enabled: false
+    webhook_url_env: "WECOM_WEBHOOK_URL"
+
+  - id: "wechat-serverchan"
+    type: "wechat_serverchan"
+    enabled: false
+    sendkey_env: "SERVERCHAN_SENDKEY"
+
+  - id: "wechat-pushplus"
+    type: "wechat_pushplus"
+    enabled: false
+    token_env: "PUSHPLUS_TOKEN"
+    topic: ""                # Optional PushPlus group code
+
+  - id: "telegram-bot"
+    type: "telegram"
+    enabled: false
+    bot_token_env: "TELEGRAM_BOT_TOKEN"
+    chat_id_env: "TELEGRAM_CHAT_ID"
+
+  - id: "email-smtp"
+    type: "email"
+    enabled: false
+    smtp_host_env: "SMTP_HOST"
+    smtp_port_env: "SMTP_PORT"
+    smtp_user_env: "SMTP_USER"
+    smtp_password_env: "SMTP_PASSWORD"
+    from_env: "EMAIL_FROM"
+    to_env: "EMAIL_TO"
+    use_ssl: true
+
+  - id: "custom-webhook"
+    type: "webhook"
+    enabled: false
+    url_env: "CUSTOM_WEBHOOK_URL"
+    token_env: "CUSTOM_WEBHOOK_TOKEN"

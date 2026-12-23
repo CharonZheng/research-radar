@@ -1,0 +1,35 @@
+# Secrets & local personal config (NEVER commit)
+.env
+.env.*
+!.env.example
+config.yaml
+
+# Runtime data, outputs & logs
+data/
+*.log
+
+# Legacy / ad-hoc runtime outputs in workspace root
+digest.md
+digest_*.md
+digest_*.md.bak
+post.json
+post_*.json
+post_*.json.bak
+raw_*.json
+fetch_out_*.json
+fetch_err_*.log
+full_*.json
+full_*.log
+*.bak
+*.bak*
+
+# Python build & test artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+.venv/
+venv/
+.DS_Store
