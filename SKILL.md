@@ -18,8 +18,13 @@ For the full reference of configuration options, webhook acquisition guides, and
 ## Step-by-Step Conversational Setup Procedure
 
 ### Step 1: Check Environment & Install
-1. Verify Python 3.9+ (`python3 --version`) and locate the repository directory.
-2. Install locally (`pip install -e .` or `uv pip install -e .`). If offline and `PyYAML` is already installed, commands can be run directly via `python3 -m research_radar ...`.
+1. If the repository is not yet cloned on the user's machine, clone it first:
+   ```bash
+   git clone https://github.com/CharonZheng/research-radar.git
+   cd research-radar
+   ```
+2. Verify Python 3.9+ (`python3 --version`) and confirm the repository directory.
+3. Install locally (`pip install -e .` or `uv pip install -e .`). If offline and `PyYAML` is already installed, commands can be run directly via `python3 -m research_radar ...`.
 
 ### Step 2: Interview the User (Ask Concisely in 1–2 Rounds)
 Collect these 6 pieces of information (offer smart defaults so the user can just confirm):
@@ -29,7 +34,7 @@ Collect these 6 pieces of information (offer smart defaults so the user can just
    - `deepseek` / `qwen` / `openai` / `claude` / `gemini` / `ollama` (local, free, no API key) / `openrouter` / `custom` / `none` (rule-based fallback).
    - Ask for `base_url` (only if custom), `model` (confirm preset), and have them provide the API key (or tell them which line in `.env` to paste it into).
 4. **Notification Channels**: Where should digests be delivered?
-   - Feishu Webhook (`feishu_webhook`, recommended) / WeCom (`wecom`) / WeChat personal (`wechat_serverchan` or `wechat_pushplus`) / Telegram (`telegram`) / Email (`email`) / none (Obsidian/local only).
+   - Feishu Webhook (`feishu_webhook`, recommended) / Feishu `lark-cli` (`feishu_lark_cli`) / WeCom (`wecom`) / WeChat personal (`wechat_serverchan` or `wechat_pushplus`) / Telegram (`telegram`) / Email (`email`) / Generic Webhook (`webhook`) / none (Obsidian/local only).
 5. **Obsidian Knowledge Base (Optional)**: Do they want LLM Wiki sync to a local Obsidian vault? If yes, ask for the vault path and mode (`full_wiki` recommended / `topic_wiki` / `daily_only`).
 6. **Schedule**: Combined daily run (e.g., `09:00`) or split (fetch every N hours / at `08:30`, send at `09:00`), timezone (default `Asia/Shanghai`), and OS scheduler (`launchd` on macOS, `cron` on Linux, Task Scheduler on Windows, or built-in `daemon`).
 

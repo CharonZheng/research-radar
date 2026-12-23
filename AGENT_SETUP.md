@@ -6,7 +6,14 @@
 
 ## 一、环境检查与安装
 
-先在目标仓库目录下检查 Python 环境：
+如果用户机器上还没有本仓库代码，先克隆并进入项目目录：
+
+```bash
+git clone https://github.com/CharonZheng/research-radar.git
+cd research-radar
+```
+
+然后检查 Python 环境：
 
 ```bash
 python3 --version   # 需要 >= 3.9
@@ -70,14 +77,15 @@ topics:
     exclude_keywords: ["survey"]
     max_items: 6
     tags: ["ai/agents"]
+    wiki_folder: "Topics"
 ```
 
 #### 2) 信息源（`sources`）
 - **`type: arxiv`**：支持 `categories: ["cs.AI", ...]` 和可选 `query: 'all:"protein folding"'`。自带 4 级容错（RSS → 跨类 RSS 拆分解决周末停更 → Atom API → HTML 列表页）。
 - **`type: rss`**：支持任意 RSS 2.0 和 Atom 1.0，只需填 `url` 和 `max_items`。
 - **`type: web`**：
-  - HTML 网页：填 `url`、`link_pattern`（正则过滤文章链接，如 `"/blog/"`）、可选 `exclude_pattern`。
-  - JSON API：设置 `response_format: "json"`，指定 `items_path`、`title_field`、`link_field`、`summary_field`。
+  - HTML 网页：填 `url`、`link_pattern`（正则过滤文章链接，如 `"/blog/"`）、可选 `exclude_pattern` 和 `min_title_len`。
+  - JSON API：设置 `response_format: "json"`，指定 `items_path`、`title_field`、`link_field`、`summary_field`、`published_field`。
 
 #### 3) 大模型（`llm`）预设速查表
 
@@ -90,7 +98,7 @@ topics:
 | `gemini` | `openai` | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.5-flash` | 是 |
 | `ollama` | `openai` | `http://localhost:11434/v1` | `qwen2.5:7b` | **否**（本地运行） |
 | `openrouter` | `openai` | `https://openrouter.ai/api/v1` | `deepseek/deepseek-chat` | 是 |
-| `custom` | `openai` | 用户自定义端点 | 用户自定义模型 | 视服务端而定 |
+| `custom` | `openai` | `http://localhost:8000/v1`（用户自定义端点） | `your-model-name`（用户自定义模型） | 视服务端而定 |
 
 > 不想配置 LLM 时，直接设 `llm.enabled: false`，程序会自动使用规则摘要模式。
 
@@ -106,7 +114,7 @@ obsidian:
   default_tags: ["research-radar"]
 ```
 - `full_wiki` 会自动维护：`Index.md`、`Daily/YYYY-MM-DD.md`、`Topics/<Topic>.md`、`Items/<date> - <title> (<id>).md`。
-- Topic 页与 Index 页中，`<!-- radar:items:start --> ... <!-- radar:items:end -->` 之外的用户手写内容会被**永久保留**。
+- Topic 页中 `<!-- radar:items:start --> ... <!-- radar:items:end -->` 之外、以及 `Index.md` 中 `<!-- radar:index:start --> ... <!-- radar:index:end -->` 之外的用户手写内容会被**永久保留**。
 
 #### 5) 推送渠道（`notifiers`）与凭据获取指引
 
