@@ -77,8 +77,10 @@ class LLMClient:
         key = self.api_key
         if key:
             headers["Authorization"] = f"Bearer {key}"
-        elif self.provider == "ollama":
-            headers["Authorization"] = "Bearer ollama"
+        elif self.provider in ("ollama", "local") or (
+            self.provider == "custom" and self.base_url.startswith(("http://127.0.0.1:", "http://localhost:"))
+        ):
+            headers["Authorization"] = "Bearer local"
         else:
             raise RuntimeError(
                 f"Missing LLM API key: please set `{self.api_key_env}` in `.env` or environment."
@@ -151,13 +153,16 @@ class LLMClient:
             return True, "LLM disabled (using rule-based summarizer fallback)."
         if not self.base_url or not self.model:
             return False, "Missing llm.base_url or llm.model."
-        if self.provider != "ollama" and not self.api_key:
+        key_optional = self.provider in ("ollama", "local") or (
+            self.provider == "custom" and self.base_url.startswith(("http://127.0.0.1:", "http://localhost:"))
+        )
+        if not key_optional and not self.api_key:
             return (
                 False,
                 f"Missing API key in env `{self.api_key_env}` (provider={self.provider}).",
             )
         if not live:
-            key_status = "configured" if self.api_key else "not required (ollama)"
+            key_status = "configured" if self.api_key else "not required (local endpoint)"
             return (
                 True,
                 f"Config valid: provider={self.provider}, protocol={self.protocol}, "

@@ -1,5 +1,7 @@
 # Research Radar（科研与 AI 热点自动监控）
 
+本地配置后端的接口契约见 [CONFIG_API.md](docs/CONFIG_API.md)，供独立前端接入。
+
 一款轻量、跨平台、插件化的自动资讯抓取、大模型精读总结、Obsidian 知识库沉淀（LLM Wiki 风格）与多渠道定时推送工具。
 
 - **自定义研究领域与信息源**：支持 ArXiv 任意分类/关键词检索、RSS/Atom 订阅、HTML 网页与 JSON 接口监控，配合主题关键词、排除词和去重窗口。

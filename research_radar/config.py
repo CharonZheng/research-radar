@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,7 +35,13 @@ def load_env_file(env_path: Path, override: bool = False) -> Dict[str, str]:
         if not key:
             continue
         if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
+            if value[0] == '"':
+                try:
+                    value = json.loads(value)
+                except ValueError:
+                    value = value[1:-1]
+            else:
+                value = value[1:-1]
         elif " #" in value:
             value = value.split(" #", 1)[0].strip()
         loaded[key] = value
@@ -304,7 +311,9 @@ class AppConfig:
                 errors.append("llm.model is required when llm.enabled is true.")
             provider = str(llm.get("provider", "")).lower()
             api_key = resolve_secret(llm, "api_key_env", default_env="LLM_API_KEY")
-            if provider != "ollama" and not api_key:
+            if provider not in ("ollama", "local") and not (
+                provider == "custom" and str(llm.get("base_url", "")).startswith(("http://127.0.0.1:", "http://localhost:"))
+            ) and not api_key:
                 warnings.append(
                     f"LLM API key env `{llm.get('api_key_env', 'LLM_API_KEY')}` is not set."
                 )
