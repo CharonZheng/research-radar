@@ -87,7 +87,8 @@ sources:
 # 3. LLM Configuration (OpenAI-compatible & Native Anthropic)
 # -----------------------------------------------------------------------------
 # Supported presets:
-#   openai | deepseek | qwen | claude | gemini | ollama | openrouter | custom
+#   openai | claude | deepseek | glm | minimax | local | custom
+#   qwen | gemini | ollama | openrouter are also available
 # Setting `enabled: false` falls back to rule-based formatting (no API calls).
 llm:
   enabled: true
@@ -148,6 +149,13 @@ notifiers:
     enabled: false
     chat_id_env: "FEISHU_CHAT_ID"
     cli_path: "lark-cli"
+
+  - id: "feishu-app"
+    type: "feishu_app"
+    enabled: false
+    app_id_env: "FEISHU_APP_ID"
+    app_secret_env: "FEISHU_APP_SECRET"
+    chat_id_env: "FEISHU_CHAT_ID"
 
   - id: "wecom-bot"
     type: "wecom"

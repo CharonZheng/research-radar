@@ -252,3 +252,41 @@ class FeishuLarkCliNotifier(NotifierPlugin):
             )
         except Exception as exc:
             return NotifyResult(self.notifier_id, self.notifier_type, False, f"lark-cli error: {exc}")
+
+
+class FeishuAppNotifier(NotifierPlugin):
+    """Send a post to a chat with an internal Feishu app."""
+
+    notifier_type = "feishu_app"
+    token_url = "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal"
+    message_url = "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id"
+
+    def validate_config(self) -> Tuple[bool, str]:
+        missing = [name for field, name in (("app_id_env", "FEISHU_APP_ID"),
+                    ("app_secret_env", "FEISHU_APP_SECRET"), ("chat_id_env", "FEISHU_CHAT_ID"))
+                   if not resolve_secret(self.config, field, default_env=name)]
+        return (not missing, "Feishu app credentials configured." if not missing else "Missing Feishu app settings.")
+
+    def send(self, digest: Digest, dry_run: bool = False) -> NotifyResult:
+        ok, message = self.validate_config()
+        if dry_run or not ok:
+            return NotifyResult(self.notifier_id, self.notifier_type, ok, message, dry_run=dry_run)
+        app_id = resolve_secret(self.config, "app_id_env", default_env="FEISHU_APP_ID")
+        app_secret = resolve_secret(self.config, "app_secret_env", default_env="FEISHU_APP_SECRET")
+        chat_id = resolve_secret(self.config, "chat_id_env", default_env="FEISHU_CHAT_ID")
+        try:
+            status, body = self.post_fn(self.token_url, {"app_id": app_id, "app_secret": app_secret}, timeout=30)
+            token_data = json.loads(body)
+            if status != 200 or token_data.get("code") != 0 or not token_data.get("tenant_access_token"):
+                return NotifyResult(self.notifier_id, self.notifier_type, False, "Feishu app authentication failed.")
+            payload = {"receive_id": chat_id, "msg_type": "post",
+                       "content": json.dumps(markdown_to_feishu_post(digest.markdown), ensure_ascii=False)}
+            status, body = self.post_fn(self.message_url, payload,
+                                        headers={"Authorization": f"Bearer {token_data['tenant_access_token']}"}, timeout=30)
+            result = json.loads(body)
+            success = 200 <= status < 300 and result.get("code") == 0
+            return NotifyResult(self.notifier_id, self.notifier_type, success,
+                                "Sent via Feishu app." if success else "Feishu app message failed.")
+        except Exception as exc:
+            return NotifyResult(self.notifier_id, self.notifier_type, False,
+                                f"Feishu app request failed ({type(exc).__name__}).")

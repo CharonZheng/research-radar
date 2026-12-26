@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
+from research_radar.config import normalize_obsidian_root_folder, resolve_obsidian_target
 from research_radar.models import Digest, DigestItem
 from research_radar.state import StateStore
 
@@ -91,7 +92,15 @@ class ObsidianWikiWriter:
         self.vault_path: Optional[Path] = (
             Path(raw_vault).expanduser().resolve() if raw_vault else None
         )
-        self.root_folder = str(obsidian_config.get("root_folder") or "Research Radar").strip("/")
+        raw_root = obsidian_config.get("root_folder")
+        self._root_folder_error: Optional[str] = None
+        try:
+            self.root_folder = normalize_obsidian_root_folder(
+                "Research Radar" if raw_root is None else raw_root
+            )
+        except ValueError as exc:
+            self.root_folder = ""
+            self._root_folder_error = str(exc)
         self.write_mode = str(obsidian_config.get("write_mode") or "full_wiki")
         self.dedup_by = str(obsidian_config.get("dedup_by") or "canonical_id")
         self.update_index = bool(obsidian_config.get("update_index", True))
@@ -102,11 +111,30 @@ class ObsidianWikiWriter:
     def root_dir(self) -> Path:
         if not self.vault_path:
             raise ValueError("obsidian.vault_path is not configured.")
-        return self.vault_path / self.root_folder
+        if self._root_folder_error:
+            raise ValueError(self._root_folder_error)
+        return resolve_obsidian_target(self.vault_path, self.root_folder)
+
+    def _join_rel(self, *parts: str) -> str:
+        rel = "/".join(p.strip("/") for p in parts if p)
+        return f"{self.root_folder}/{rel}" if self.root_folder else rel
+
+    def _resolve_note_path(self, rel_path: str) -> Path:
+        if not self.vault_path:
+            raise ValueError("obsidian.vault_path is not configured.")
+        root = self.root_dir
+        abs_path = (self.vault_path / rel_path).resolve()
+        try:
+            abs_path.relative_to(root)
+        except ValueError:
+            raise ValueError("Resolved Obsidian note path escapes target directory.") from None
+        return abs_path
 
     def health_check(self) -> Tuple[bool, str]:
         if not self.enabled:
             return True, "Obsidian integration disabled (obsidian.enabled: false)."
+        if self._root_folder_error:
+            return False, self._root_folder_error
         if not self.vault_path:
             return False, "obsidian.vault_path is empty."
         if not self.vault_path.exists():
@@ -115,9 +143,14 @@ class ObsidianWikiWriter:
             return False, f"Obsidian vault path is not a directory: {self.vault_path}"
         if not os.access(self.vault_path, os.W_OK):
             return False, f"Obsidian vault path is not writable: {self.vault_path}"
+        try:
+            self.root_dir
+        except ValueError as exc:
+            return False, str(exc)
+        root_label = self.root_folder or "<vault root>"
         return (
             True,
-            f"Vault writable: {self.vault_path} (root={self.root_folder}, mode={self.write_mode})",
+            f"Vault writable: {self.vault_path} (root={root_label}, mode={self.write_mode})",
         )
 
     def _scan_existing_items(self) -> Tuple[Dict[str, str], Dict[str, str]]:
@@ -152,17 +185,17 @@ class ObsidianWikiWriter:
         slug = sanitize_filename(item.title, max_len=68)
         suffix = item.canonical_id.split(":", 1)[-1][:10]
         filename = f"{date_str} - {slug} ({suffix}).md"
-        return f"{self.root_folder}/Items/{filename}"
+        return self._join_rel("Items", filename)
 
     def _topic_note_rel_path(self, topic_name: str) -> str:
         safe_topic = sanitize_filename(topic_name, max_len=60)
-        return f"{self.root_folder}/Topics/{safe_topic}.md"
+        return self._join_rel("Topics", f"{safe_topic}.md")
 
     def _daily_note_rel_path(self, date_str: str) -> str:
-        return f"{self.root_folder}/Daily/{date_str}.md"
+        return self._join_rel("Daily", f"{date_str}.md")
 
     def _index_rel_path(self) -> str:
-        return f"{self.root_folder}/Index.md"
+        return self._join_rel("Index.md")
 
     def _render_item_note(self, item: DigestItem, date_str: str) -> str:
         tags = list(dict.fromkeys(self.default_tags + list(item.tags) + ["item"]))
@@ -215,7 +248,7 @@ class ObsidianWikiWriter:
         report: ObsidianWriteReport,
     ) -> None:
         rel_path = self._topic_note_rel_path(topic_name)
-        abs_path = self.vault_path / rel_path
+        abs_path = self._resolve_note_path(rel_path)
         existed = abs_path.exists()
 
         existing_lines: List[str] = []
@@ -292,7 +325,7 @@ class ObsidianWikiWriter:
         report: ObsidianWriteReport,
     ) -> None:
         rel_path = self._daily_note_rel_path(digest.date)
-        abs_path = self.vault_path / rel_path
+        abs_path = self._resolve_note_path(rel_path)
         existed = abs_path.exists()
 
         topic_set = sorted(
@@ -360,7 +393,7 @@ class ObsidianWikiWriter:
         report: ObsidianWriteReport,
     ) -> None:
         rel_path = self._index_rel_path()
-        abs_path = self.vault_path / rel_path
+        abs_path = self._resolve_note_path(rel_path)
         existed = abs_path.exists()
 
         existing_topics = set(touched_topics)
@@ -423,6 +456,8 @@ class ObsidianWikiWriter:
             return report
         if not self.vault_path:
             raise ValueError("obsidian.vault_path must be set when obsidian.enabled is true.")
+        # Validate root_folder and vault containment before touching any files.
+        _ = self.root_dir
 
         by_cid, by_url = self._scan_existing_items()
         item_note_map: Dict[str, str] = {}
@@ -446,7 +481,7 @@ class ObsidianWikiWriter:
                     report.skipped_duplicates.append(existing_rel)
                 else:
                     note_rel = self._item_note_rel_path(item, digest.date)
-                    abs_item_path = self.vault_path / note_rel
+                    abs_item_path = self._resolve_note_path(note_rel)
                     note_content = self._render_item_note(item, digest.date)
                     if not dry_run:
                         abs_item_path.parent.mkdir(parents=True, exist_ok=True)

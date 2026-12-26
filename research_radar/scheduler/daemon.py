@@ -34,12 +34,14 @@ class RadarDaemon:
         on_send: Callable[[], None],
         on_run: Callable[[], None],
         poll_seconds: int = 20,
+        refresh_config: Optional[Callable[[], Optional[AppConfig]]] = None,
     ) -> None:
         self.config = config
         self.on_fetch = on_fetch
         self.on_send = on_send
         self.on_run = on_run
         self.poll_seconds = max(1, int(poll_seconds))
+        self.refresh_config = refresh_config
         self.tz = resolve_tz(str(config.app.get("timezone") or "Asia/Shanghai"))
         self._fired_slots: Set[str] = set()
         self._last_interval_run: Dict[str, datetime] = {}
@@ -50,6 +52,11 @@ class RadarDaemon:
 
     def tick(self, now: Optional[datetime] = None) -> List[str]:
         """Evaluate schedules at `now` and invoke matching callbacks. Returns triggered job names."""
+        if self.refresh_config:
+            updated = self.refresh_config()
+            if updated is not None:
+                self.config = updated
+                self.tz = resolve_tz(str(updated.app.get("timezone") or "Asia/Shanghai"))
         current = now.astimezone(self.tz) if now else datetime.now(self.tz)
         hhmm = current.strftime("%H:%M")
         day_key = current.strftime("%Y-%m-%d")

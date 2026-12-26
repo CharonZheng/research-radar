@@ -15,6 +15,7 @@ from research_radar import __version__
 from research_radar.config import (
     AppConfig,
     default_config_dict,
+    load_env_file,
     load_config,
     save_config,
     write_env_file,
@@ -472,6 +473,27 @@ def cmd_daemon(args: argparse.Namespace) -> int:
     config = load_config(args.config, args.env)
     pipeline = RadarPipeline(config)
     dry_run = bool(args.dry_run)
+    last_config_mtime = config.config_path.stat().st_mtime_ns
+    last_env_mtime = config.env_path.stat().st_mtime_ns if config.env_path.exists() else None
+
+    def refresh_config() -> Optional[AppConfig]:
+        nonlocal pipeline, last_config_mtime, last_env_mtime
+        config_mtime = config.config_path.stat().st_mtime_ns
+        env_mtime = config.env_path.stat().st_mtime_ns if config.env_path.exists() else None
+        if (config_mtime, env_mtime) == (last_config_mtime, last_env_mtime):
+            return None
+        try:
+            load_env_file(config.env_path, override=True)
+            updated = load_config(config.config_path, config.env_path)
+            errors, _ = updated.validate()
+            if errors:
+                raise ValueError("Invalid updated configuration")
+        except (OSError, ValueError) as exc:
+            print(f"Config reload skipped: {type(exc).__name__}", file=sys.stderr)
+            return None
+        pipeline = RadarPipeline(updated)
+        last_config_mtime, last_env_mtime = config_mtime, env_mtime
+        return updated
 
     print(
         f"Starting Research Radar daemon (mode={config.schedule.get('mode')}, "
@@ -483,8 +505,16 @@ def cmd_daemon(args: argparse.Namespace) -> int:
         on_send=lambda: pipeline.send_latest(dry_run=dry_run),
         on_run=lambda: pipeline.run(dry_run=dry_run),
         poll_seconds=int(args.poll_seconds),
+        refresh_config=refresh_config,
     )
     daemon.run_forever()
+    return 0
+
+
+def cmd_config_api(args: argparse.Namespace) -> int:
+    from research_radar.config_backend import serve
+
+    serve(Path(args.config), Path(args.env) if args.env else None, port=args.port)
     return 0
 
 
@@ -646,6 +676,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_daemon.add_argument("--dry-run", action="store_true")
     p_daemon.add_argument("--poll-seconds", type=int, default=20)
     p_daemon.set_defaults(func=cmd_daemon)
+
+    p_api = sub.add_parser("config-api", help="Serve the loopback-only local settings UI and API")
+    p_api.add_argument("--config", required=True)
+    p_api.add_argument("--env", default=None)
+    p_api.add_argument("--port", type=int, default=8765)
+    p_api.set_defaults(func=cmd_config_api)
 
     # schedule
     p_sched = sub.add_parser("schedule", help="Show, install, or uninstall OS scheduler (launchd / cron / windows)")

@@ -1,5 +1,7 @@
 # Research Radar（科研与 AI 热点自动监控）
 
+本地可视化配置台与配置后端接口契约见 [CONFIG_API.md](docs/CONFIG_API.md)。
+
 一款轻量、跨平台、插件化的自动资讯抓取、大模型精读总结、Obsidian 知识库沉淀（LLM Wiki 风格）与多渠道定时推送工具。
 
 - **自定义研究领域与信息源**：支持 ArXiv 任意分类/关键词检索、RSS/Atom 订阅、HTML 网页与 JSON 接口监控，配合主题关键词、排除词和去重窗口。
@@ -57,9 +59,30 @@ python3 -m research_radar --help
 
 ---
 
-## 二、两种配置方式
+## 二、三种配置方式
 
-### 方式一（推荐）：AI Agent 对话式配置
+### 方式一（首次部署最直观）：本地可视化配置台（Web UI）
+
+安装包内置零外部资源的响应式中文配置界面，仅监听本机回环地址 `127.0.0.1`，可直接完成模型（OpenAI / Claude / DeepSeek / GLM / MiniMax / 本地模型 / 自定义及其他兼容预设）、研究主题关键词、HTTPS RSS 源、Obsidian Vault 根目录与可选库内子目录（带实际写入位置预览）、飞书内部应用与会话 ID、推送时间与时区设置：
+
+```bash
+# 1. 如果尚未创建 config.yaml，可先复制模板
+cp config.example.yaml config.yaml
+
+# 2. 启动本地配置台（自动同时提供网页 UI 与 /api/config 接口）
+research-radar config-api --config ./config.yaml --env ./.env --port 8765
+```
+
+然后在浏览器打开：`http://127.0.0.1:8765/`
+
+安全与生效说明：
+- **密钥只写不读**：所有 API Key 与飞书凭据仅写入本机 `.env`（POSIX 权限 `0600`），网页不会回显已有密钥，保存后自动清空输入框；留空项会保留 `.env` 中的原有值。
+- **零外部副作用与零外部资源**：保存不会抓取源、调用模型、发送测试消息、写入 Obsidian 或修改系统定时任务；界面不加载任何外部 CDN 字体/脚本/图片。
+- **`daemon` 自动生效**：运行中的 `research-radar daemon --config ...` 会在下一次轮询时自动检测并重载最新 `config.yaml` 与 `.env`（包括新的推送时间与时区）。
+- **静态系统定时任务需重装**：通过 `schedule install` 创建的 macOS `launchd` / Linux `cron` / Windows 任务计划不会自动更新，修改推送时间或时区后需手动重新执行 `research-radar schedule install`。
+- **保存后建议自检**：按 [四、自检与试跑顺序](#四自检与试跑顺序) 先执行 `research-radar test` 与 `research-radar run --dry-run`。
+
+### 方式二（推荐）：AI Agent 对话式配置
 
 如果你正在使用 **Claude Code、Antigravity、Codex、Cursor、Hermes** 等 AI Agent，无需手写 YAML，直接把下面这段指令复制给你的 Agent，它会通过 1–2 轮简短对话帮你完成全部配置、自检与定时任务安装：
 
@@ -71,7 +94,7 @@ python3 -m research_radar --help
 - 本仓库根目录内置了标准 Skill 文件 [SKILL.md](SKILL.md)。
 - 在支持 Skills 的客户端（如 Claude Code、Antigravity、Codex、Hermes 等）中，可直接将该仓库目录或 `SKILL.md` 注册为 Skill（或让 Agent 先读取 `SKILL.md` 与 `AGENT_SETUP.md`），之后只需说“帮我配置/修改 Research Radar”即可触发标准引导流程。
 
-### 方式二：手动配置
+### 方式三：手动配置
 
 #### A. 使用交互式初始化向导（最快）
 
@@ -281,7 +304,7 @@ LLM_API_KEY=your-api-key-here
 obsidian:
   enabled: true
   vault_path: "${OBSIDIAN_VAULT_PATH}"  # 真实本地路径写在 .env，不要写死在 config.yaml
-  root_folder: "Research Radar"         # 所有自动生成的笔记集中在此子目录，不触碰 Vault 其他目录
+  root_folder: "Research Radar"         # 可选库内子目录（支持中文、空格与多级 /）；设为 "" 直接写入 Vault 根目录，缺省为 "Research Radar"
   write_mode: "full_wiki"               # full_wiki | topic_wiki | daily_only
   dedup_by: "canonical_id"              # canonical_id | url
   update_index: true                    # 是否自动维护 Index.md 总览 MOC
@@ -521,6 +544,7 @@ research-radar schedule install
 | `research-radar send [--dry-run] [--skip-llm] [--skip-obsidian]` | 基于上次抓取缓存（或最新简报）执行总结与推送（分离模式用） |
 | `research-radar daemon [--poll-seconds 20] [--dry-run]` | 启动内置跨平台定时调度器 |
 | `research-radar schedule show\|install\|uninstall [--backend auto\|launchd\|cron\|windows\|daemon] [--dry-run]` | 预览 / 安装 / 卸载系统定时任务 |
+| `research-radar config-api --config <path> [--env <path>] [--port 8765]` | 启动仅监听 `127.0.0.1` 的本地可视化配置台与配置 API |
 | `research-radar migrate --source-dir <dir> --output config.yaml` | 从旧版 `fetch_ai_news.py` 一键生成兼容的 `config.yaml` |
 
 ---
