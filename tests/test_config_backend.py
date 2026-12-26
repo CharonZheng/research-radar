@@ -190,3 +190,113 @@ def test_supported_provider_presets(provider):
     from research_radar.llm.presets import LLM_PRESETS
 
     assert LLM_PRESETS[provider]["protocol"] in ("openai", "anthropic")
+
+
+def test_serves_bundled_ui_meta_and_blocks_external_assets_and_traversal(tmp_path: Path):
+    config_path = tmp_path / "config.yaml"
+    env_path = tmp_path / ".env"
+    secret_val = "sk-never-leak-this-value"
+    env_path.write_text(f'LLM_API_KEY="{secret_val}"\n', encoding="utf-8")
+    save_config(default_config_dict(), config_path)
+    store = ConfigStore(config_path, env_path)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(store))
+    worker = Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port)
+        for path, expected_type in (
+            ("/", "text/html"),
+            ("/index.html", "text/html"),
+            ("/styles.css", "text/css"),
+            ("/app.js", "application/javascript"),
+        ):
+            conn.request("GET", path)
+            res = conn.getresponse()
+            body = res.read().decode("utf-8")
+            assert res.status == 200
+            assert res.getheader("Content-Type").startswith(expected_type)
+            assert res.getheader("Cache-Control") == "no-store"
+            assert res.getheader("X-Content-Type-Options") == "nosniff"
+            assert res.getheader("X-Frame-Options") == "DENY"
+            assert "default-src 'none'" in (res.getheader("Content-Security-Policy") or "")
+            assert secret_val not in body
+            if path in ("/", "/index.html"):
+                assert "Research Radar" in body
+                assert "daemon" in body
+                assert "schedule install" in body
+                # No external script/stylesheet/image assets.
+                assert 'src="http' not in body and "src='http" not in body
+                assert 'href="http' not in body and "href='http" not in body
+                assert "@import" not in body
+
+        # /api/meta returns providers and boolean-only secret presence.
+        conn.request("GET", "/api/meta")
+        res = conn.getresponse()
+        raw_meta = res.read().decode("utf-8")
+        meta = json.loads(raw_meta)
+        assert res.status == 200
+        assert secret_val not in raw_meta
+        assert meta["configured_secrets"]["api_key"] is True
+        assert meta["configured_secrets"]["app_secret"] is False
+        assert "arxiv-core" in meta["reserved_source_ids"]
+        provider_ids = {p["id"] for p in meta["providers"]}
+        assert {"openai", "claude", "deepseek", "glm", "minimax", "local", "custom"}.issubset(provider_ids)
+
+        # Reject path traversal and unknown paths.
+        for bad_path in ("/../config.yaml", "/%2e%2e/config.yaml", "/unknown.js"):
+            conn.request("GET", bad_path)
+            res = conn.getresponse()
+            res.read()
+            assert res.status == 404
+
+        # Reject untrusted Host / Origin on UI and meta.
+        conn.request("GET", "/api/meta", headers={"Host": "evil.example"})
+        res = conn.getresponse()
+        res.read()
+        assert res.status == 403
+        conn.request("GET", "/", headers={"Origin": "https://evil.example"})
+        res = conn.getresponse()
+        res.read()
+        assert res.status == 403
+        conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join()
+
+
+def test_omitting_secrets_preserves_existing_env_values(tmp_path: Path):
+    config_path = tmp_path / "config.yaml"
+    env_path = tmp_path / ".env"
+    save_config(default_config_dict(), config_path)
+    store = ConfigStore(config_path, env_path)
+    rev1 = store.read()["revision"]
+    store.save({
+        "revision": rev1,
+        "llm": {"enabled": True, "provider": "deepseek", "base_url": "https://api.deepseek.com/v1",
+                "model": "deepseek-chat", "api_key": "initial-llm-key"},
+        "feishu": {"enabled": True, "app_id": "init-app", "app_secret": "init-secret", "chat_id": "init-chat"},
+    })
+    rev2 = store.read()["revision"]
+    # Omit api_key, app_id, chat_id; update only app_secret.
+    store.save({
+        "revision": rev2,
+        "llm": {"enabled": True, "provider": "openai", "base_url": "https://api.openai.com/v1",
+                "model": "gpt-4o-mini"},
+        "feishu": {"enabled": True, "app_secret": "rotated-secret"},
+    })
+    loaded = load_env_file(env_path, override=True)
+    assert loaded["LLM_API_KEY"] == "initial-llm-key"
+    assert loaded["FEISHU_APP_ID"] == "init-app"
+    assert loaded["FEISHU_APP_SECRET"] == "rotated-secret"
+    assert loaded["FEISHU_CHAT_ID"] == "init-chat"
+    assert store.meta()["configured_secrets"] == {
+        "api_key": True, "app_id": True, "app_secret": True, "chat_id": True,
+    }
+
+
+def test_package_data_includes_web_assets():
+    from pathlib import Path as _Path
+    web_dir = _Path(__file__).resolve().parent.parent / "research_radar" / "web"
+    for name in ("index.html", "styles.css", "app.js"):
+        assert (web_dir / name).is_file()

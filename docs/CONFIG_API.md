@@ -1,8 +1,9 @@
-# Local configuration API contract
+# Local configuration UI & API contract
 
-This backend serves no settings page. It binds only to `127.0.0.1`. A separate
-frontend on another port needs a same-origin development proxy; cross-origin
-browser writes are rejected.
+This backend binds only to `127.0.0.1` and serves both the bundled local
+settings page (zero external frontend assets) and the JSON configuration API.
+A separate frontend on another port needs a same-origin development proxy;
+cross-origin browser writes are rejected.
 
 Start with an existing, explicit local config file:
 
@@ -10,8 +11,10 @@ Start with an existing, explicit local config file:
 research-radar config-api --config /path/to/config.yaml --env /path/to/.env --port 8765
 ```
 
-The API does not fetch sources, call LLMs, send messages, write to Obsidian, or
-install scheduled tasks. Saves affect the next CLI run. A running
+Then open `http://127.0.0.1:8765/` in your browser.
+
+The API and UI do not fetch sources, call LLMs, send messages, write to Obsidian,
+or install scheduled tasks. Saves affect the next CLI run. A running
 `research-radar daemon --config ...` detects file changes at its next poll,
 reloads the configuration and `.env`, and uses the new push time and timezone.
 OS schedules created by `schedule install` are static; changing their times
@@ -19,6 +22,13 @@ requires a separate deliberate reinstall, which this API never performs.
 
 ## HTTP
 
+- `GET /`, `GET /index.html`, `GET /styles.css`, `GET /app.js` serve the
+  bundled local settings UI via a strict allowlist (no arbitrary path access).
+- `GET /api/meta` returns non-secret UI metadata: provider presets (from
+  `LLM_PRESETS`), boolean-only `configured_secrets` presence flags,
+  `reserved_source_ids`, other retained source/notifier types,
+  `direct_secret_warning`, and common IANA timezone labels. No secret value,
+  length, or prefix is ever returned.
 - `GET /api/config` returns managed fields and a `revision` SHA-256 string.
 - `PUT /api/config` applies supplied managed sections. Include the latest
   `revision`, `Content-Type: application/json`, and
@@ -26,8 +36,10 @@ requires a separate deliberate reinstall, which this API never performs.
   own `http://127.0.0.1:<port>` or `http://localhost:<port>` origin. Host must
   be one of those loopback names. There is no CORS grant or cookie session.
 - `400` means validation or stale revision. `403` means rejected Host, Origin,
-  or write headers. `404` means unknown path. Responses use JSON and
-  `Cache-Control: no-store`.
+  or write headers. `404` means unknown path. Responses include
+  `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a strict
+  self-only `Content-Security-Policy` blocking external resources.
 
 Example PUT body (sections may be omitted; `revision` is always required):
 

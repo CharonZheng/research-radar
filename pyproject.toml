@@ -23,5 +23,8 @@ research-radar = "research_radar.cli:main"
 [tool.setuptools.packages.find]
 include = ["research_radar*"]
 
+[tool.setuptools.package-data]
+research_radar = ["web/*.html", "web/*.css", "web/*.js"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

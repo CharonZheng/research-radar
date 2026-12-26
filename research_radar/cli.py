@@ -677,7 +677,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_daemon.add_argument("--poll-seconds", type=int, default=20)
     p_daemon.set_defaults(func=cmd_daemon)
 
-    p_api = sub.add_parser("config-api", help="Serve the loopback-only settings API")
+    p_api = sub.add_parser("config-api", help="Serve the loopback-only local settings UI and API")
     p_api.add_argument("--config", required=True)
     p_api.add_argument("--env", default=None)
     p_api.add_argument("--port", type=int, default=8765)

@@ -20,6 +20,51 @@ import yaml
 from research_radar.config import TIME_HHMM_RE, default_config_dict
 from research_radar.llm.presets import LLM_PRESETS
 
+WEB_DIR = Path(__file__).resolve().parent / "web"
+STATIC_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+}
+PROVIDER_ORDER = (
+    "deepseek",
+    "openai",
+    "claude",
+    "glm",
+    "minimax",
+    "local",
+    "custom",
+    "qwen",
+    "gemini",
+    "ollama",
+    "openrouter",
+)
+COMMON_TIMEZONES = (
+    {"id": "Asia/Shanghai", "label": "中国标准时间 (UTC+8)"},
+    {"id": "Asia/Hong_Kong", "label": "香港时间 (UTC+8)"},
+    {"id": "Asia/Taipei", "label": "台北时间 (UTC+8)"},
+    {"id": "Asia/Singapore", "label": "新加坡时间 (UTC+8)"},
+    {"id": "Asia/Tokyo", "label": "东京时间 (UTC+9)"},
+    {"id": "Asia/Seoul", "label": "首尔时间 (UTC+9)"},
+    {"id": "UTC", "label": "协调世界时 (UTC+0)"},
+    {"id": "Europe/London", "label": "伦敦 (Europe/London)"},
+    {"id": "Europe/Berlin", "label": "柏林 (Europe/Berlin)"},
+    {"id": "America/New_York", "label": "美东 (America/New_York)"},
+    {"id": "America/Los_Angeles", "label": "美西 (America/Los_Angeles)"},
+)
+CONTENT_SECURITY_POLICY = (
+    "default-src 'none'; "
+    "script-src 'self'; "
+    "style-src 'self'; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "font-src 'self'; "
+    "base-uri 'none'; "
+    "form-action 'none'; "
+    "frame-ancestors 'none'"
+)
+
 ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 ENV_NAMES = {
     "api_key": "LLM_API_KEY",
@@ -94,6 +139,37 @@ class ConfigStore:
             raise ConfigError("Config must be a YAML mapping")
         return raw, hashlib.sha256(data).hexdigest()
 
+    def _parse_env_file_readonly(self) -> Dict[str, str]:
+        """Read key/value pairs from .env without mutating os.environ."""
+        values: Dict[str, str] = {}
+        if not self.env_path.exists() or not self.env_path.is_file() or self.env_path.is_symlink():
+            return values
+        for raw_line in self.env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip()
+            if not key:
+                continue
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                if value[0] == '"':
+                    try:
+                        value = json.loads(value)
+                    except ValueError:
+                        value = value[1:-1]
+                else:
+                    value = value[1:-1]
+            elif " #" in value:
+                value = value.split(" #", 1)[0].strip()
+            values[key] = value
+        return values
+
     def read(self) -> Dict[str, Any]:
         with self.lock:
             raw, revision = self._raw()
@@ -101,16 +177,74 @@ class ConfigStore:
         llm = {**defaults["llm"], **(raw.get("llm") or {})}
         schedule = {**defaults["schedule"], **(raw.get("schedule") or {})}
         app = {**defaults["app"], **(raw.get("app") or {})}
-        feishu = next((n for n in raw.get("notifiers", []) if n.get("type") == "feishu_app"), {})
+        feishu = next((n for n in (raw.get("notifiers") or []) if n.get("type") == "feishu_app"), {})
+        sources = raw.get("sources")
+        if sources is None:
+            sources = defaults["sources"]
         return {
             "revision": revision,
             "llm": {key: llm[key] for key in ("enabled", "provider", "protocol", "base_url", "model")},
-            "topics": [{key: t.get(key, [] if key == "keywords" else "") for key in ("id", "name", "keywords")} for t in raw.get("topics", [])],
+            "topics": [{key: t.get(key, [] if key == "keywords" else "") for key in ("id", "name", "keywords")} for t in (raw.get("topics") or [])],
             "rss": [{key: s.get(key) for key in ("id", "name", "url", "enabled")}
-                    for s in raw.get("sources", defaults["sources"]) if s.get("type") == "rss"],
+                    for s in sources if s.get("type") == "rss"],
             "feishu": {"enabled": bool(feishu.get("enabled", False))},
             "schedule": {"timezone": app["timezone"], "send_times": (schedule.get("send") or {}).get("times", ["09:00"])},
             "secret_fields": list(ENV_NAMES),
+        }
+
+    def meta(self) -> Dict[str, Any]:
+        with self.lock:
+            raw, _ = self._raw()
+            env_values = self._parse_env_file_readonly()
+        defaults = default_config_dict()
+        sources = raw.get("sources")
+        if sources is None:
+            sources = defaults["sources"]
+        reserved_source_ids = sorted(
+            str(s.get("id")) for s in sources if s.get("type") != "rss" and s.get("id")
+        )
+        other_source_types = sorted(
+            {str(s.get("type")) for s in sources if s.get("type") and s.get("type") != "rss"}
+        )
+        other_notifiers = sorted(
+            {str(n.get("type")) for n in (raw.get("notifiers") or []) if n.get("type") and n.get("type") != "feishu_app"}
+        )
+        direct_secret_warning = any(
+            any(key in section for key in ("api_key", "app_secret", "chat_id", "webhook_url"))
+            for section in (raw.get("llm") or {}, *(raw.get("notifiers") or []))
+            if isinstance(section, dict)
+        )
+        configured_secrets = {
+            field: bool((env_values.get(env_name) or "").strip())
+            for field, env_name in ENV_NAMES.items()
+        }
+        providers = []
+        seen = set()
+        for key in (*PROVIDER_ORDER, *LLM_PRESETS.keys()):
+            if key in seen or key not in LLM_PRESETS:
+                continue
+            seen.add(key)
+            preset = LLM_PRESETS[key]
+            providers.append({
+                "id": key,
+                "label": preset["label"],
+                "protocol": preset["protocol"],
+                "base_url": preset["base_url"],
+                "model": preset["model"],
+                "api_key_required": bool(preset.get("api_key_required", False)),
+                "notes": preset.get("notes", ""),
+            })
+        return {
+            "providers": providers,
+            "configured_secrets": configured_secrets,
+            "secret_env_names": dict(ENV_NAMES),
+            "reserved_source_ids": reserved_source_ids,
+            "other_source_types": other_source_types,
+            "other_notifiers": other_notifiers,
+            "direct_secret_warning": direct_secret_warning,
+            "common_timezones": list(COMMON_TIMEZONES),
+            "config_filename": self.config_path.name,
+            "env_filename": self.env_path.name,
         }
 
     def save(self, body: Any) -> Dict[str, Any]:
@@ -139,7 +273,7 @@ class ConfigStore:
             if "topics" in payload:
                 if not isinstance(payload["topics"], list) or len(payload["topics"]) > 100:
                     raise ConfigError("Invalid topics")
-                old = {t.get("id"): t for t in raw.get("topics", [])}
+                old = {t.get("id"): t for t in (raw.get("topics") or [])}
                 topics = []
                 for item in payload["topics"]:
                     t = _fields(item, {"id", "name", "keywords"}, "topic")
@@ -155,7 +289,9 @@ class ConfigStore:
             if "rss" in payload:
                 if not isinstance(payload["rss"], list) or len(payload["rss"]) > 100:
                     raise ConfigError("Invalid rss")
-                old_sources = raw.get("sources", default_config_dict()["sources"])
+                old_sources = raw.get("sources")
+                if old_sources is None:
+                    old_sources = default_config_dict()["sources"]
                 old = {s.get("id"): s for s in old_sources if s.get("type") == "rss"}
                 other = [s for s in old_sources if s.get("type") != "rss"]
                 rss = []
@@ -175,7 +311,7 @@ class ConfigStore:
                 item = _fields(payload["feishu"], {"enabled", "app_id", "app_secret", "chat_id"}, "feishu")
                 if not isinstance(item.get("enabled"), bool):
                     raise ConfigError("Invalid feishu.enabled")
-                ns = raw.get("notifiers", [])
+                ns = list(raw.get("notifiers") or [])
                 existing = next((n for n in ns if n.get("type") == "feishu_app"), None)
                 if existing is None:
                     existing = {"id": "feishu-app", "type": "feishu_app"}
@@ -221,15 +357,21 @@ def make_handler(store: ConfigStore):
         def log_message(self, format: str, *args: Any) -> None:
             return  # Never log request bodies or credentials.
 
-        def _response(self, status: int, data: Dict[str, Any]) -> None:
-            content = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        def _send_bytes(self, status: int, content: bytes, content_type: str) -> None:
             self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Type", content_type)
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
             self.send_header("Content-Length", str(len(content)))
             self.end_headers()
             self.wfile.write(content)
+
+        def _response(self, status: int, data: Dict[str, Any]) -> None:
+            content = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self._send_bytes(status, content, "application/json; charset=utf-8")
 
         def _trusted(self, write: bool = False) -> bool:
             host = self.headers.get("Host", "")
@@ -246,6 +388,22 @@ def make_handler(store: ConfigStore):
 
         def do_GET(self) -> None:
             if not self._trusted():
+                return
+            if self.path in STATIC_FILES:
+                filename, content_type = STATIC_FILES[self.path]
+                target = (WEB_DIR / filename).resolve()
+                if target.parent != WEB_DIR.resolve() or not target.is_file():
+                    self._response(404, {"error": "Not found"})
+                    return
+                self._send_bytes(200, target.read_bytes(), content_type)
+                return
+            if self.path == "/api/meta":
+                try:
+                    result = store.meta()
+                except Exception:
+                    self._response(500, {"error": "Metadata read failed"})
+                    return
+                self._response(200, result)
                 return
             if self.path != "/api/config":
                 self._response(404, {"error": "Not found"})
@@ -283,4 +441,13 @@ def make_handler(store: ConfigStore):
 def serve(config_path: Path, env_path: Path | None = None, port: int = 8765) -> None:
     store = ConfigStore(config_path, env_path)
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(store))
-    server.serve_forever()
+    bound_port = server.server_port
+    print(f"Research Radar local settings UI running at: http://127.0.0.1:{bound_port}/")
+    print("Bound to loopback only (127.0.0.1). Secrets are stored in .env (0600) and never returned.")
+    print("Press Ctrl+C to stop.")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
