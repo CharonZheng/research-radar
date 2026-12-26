@@ -117,3 +117,79 @@ def test_obsidian_daily_only_mode(tmp_path: Path):
     assert rep.created == ["Radar/Daily/2026-12-23.md"]
     assert not (vault / "Radar" / "Items").exists()
     assert not (vault / "Radar" / "Topics").exists()
+
+
+def test_obsidian_chinese_space_paths_and_root_folder_empty(tmp_path: Path):
+    vault = tmp_path / "我的 Obsidian 库"
+    vault.mkdir()
+
+    # Nested Chinese + space subfolder
+    nested = ObsidianWikiWriter(
+        {
+            "enabled": True,
+            "vault_path": str(vault),
+            "root_folder": "AI 热点/每日 归档",
+            "write_mode": "full_wiki",
+        }
+    )
+    ok, msg = nested.health_check()
+    assert ok and "AI 热点/每日 归档" in msg
+    rep = nested.write_digest(_make_digest("2026-12-23"), dry_run=False)
+    assert len(rep.created) == 4
+    assert (vault / "AI 热点" / "每日 归档" / "Daily" / "2026-12-23.md").is_file()
+    assert (vault / "AI 热点" / "每日 归档" / "Index.md").is_file()
+    assert len(list((vault / "AI 热点" / "每日 归档" / "Items").glob("*.md"))) == 1
+
+    # Explicit empty root_folder writes directly to vault root (not Research Radar, not /Items)
+    root_writer = ObsidianWikiWriter(
+        {
+            "enabled": True,
+            "vault_path": str(vault),
+            "root_folder": "",
+            "write_mode": "full_wiki",
+        }
+    )
+    ok, msg = root_writer.health_check()
+    assert ok and "<vault root>" in msg
+    rep_root = root_writer.write_digest(_make_digest("2026-12-25"), dry_run=False)
+    assert len(rep_root.created) == 4
+    assert all(not p.startswith("/") for p in rep_root.created)
+    assert (vault / "Daily" / "2026-12-25.md").is_file()
+    assert (vault / "Index.md").is_file()
+    assert not (vault / "Research Radar").exists()
+
+    # Omitted root_folder keeps compatible default "Research Radar"
+    default_writer = ObsidianWikiWriter(
+        {
+            "enabled": True,
+            "vault_path": str(vault),
+            "write_mode": "daily_only",
+        }
+    )
+    assert default_writer.root_folder == "Research Radar"
+
+
+def test_obsidian_rejects_traversal_and_symlink_escape(tmp_path: Path):
+    import pytest
+
+    vault = tmp_path / "vault"
+    outside = tmp_path / "outside"
+    vault.mkdir()
+    outside.mkdir()
+    escape_link = vault / "link_out"
+    escape_link.symlink_to(outside)
+
+    for bad_root in ("../outside", "/abs/path", "sub/../../outside", "a\\b", "link_out"):
+        writer = ObsidianWikiWriter(
+            {
+                "enabled": True,
+                "vault_path": str(vault),
+                "root_folder": bad_root,
+                "write_mode": "daily_only",
+            }
+        )
+        ok, _ = writer.health_check()
+        assert not ok
+        with pytest.raises(ValueError):
+            writer.write_digest(_make_digest("2026-12-26"), dry_run=False)
+    assert list(outside.rglob("*.md")) == []

@@ -3,6 +3,15 @@
 
   const ID_RE = /^[a-z][a-z0-9_-]{0,63}$/;
   const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+  const ENV_PLACEHOLDER_RE = /\$\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\}/;
+  const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
+  const WINDOWS_DRIVE_PREFIX_RE = /^[A-Za-z]:/;
+  const INVALID_PATH_CHARS_RE = /[:*?"<>|]/;
+  const OBSIDIAN_MODE_LABELS = {
+    full_wiki: "完整 Wiki",
+    topic_wiki: "主题 Wiki",
+    daily_only: "仅日报",
+  };
   const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
   const PRIMARY_PROVIDERS = ["deepseek", "openai", "claude", "glm", "minimax", "local", "custom"];
   const PROVIDER_DISPLAY = {
@@ -40,6 +49,20 @@
     ["Invalid send_times", "推送时间格式无效，请使用 24 小时制 HH:MM（至少保留 1 个时间点）。"],
     ["Invalid rss URL", "RSS 地址必须为公网 HTTPS URL，不能使用 HTTP、localhost 或内网 IP。"],
     ["Invalid llm.base_url URL", "LLM API 地址无效：非本机端点须使用 HTTPS，且不能包含用户名、密码或锚点。"],
+    ["obsidian.vault_path is empty while obsidian.enabled is true", "启用 Obsidian 输出时，Vault 根目录路径不能为空。"],
+    ["obsidian.vault_path must be an absolute path", "Vault 根目录必须是绝对路径（/ 开头、Windows 盘符）或 ~/ 开头。"],
+    ["obsidian.vault_path must be a concrete directory path", "Vault 根目录请填写具体路径，不要填写 ${...} 占位符。"],
+    ["obsidian.vault_path exists but is not a directory", "指定的 Vault 根目录已存在但不是文件夹。"],
+    ["obsidian.vault_path contains control characters", "Vault 根目录包含非法控制字符。"],
+    ["obsidian.vault_path is too long", "Vault 根目录路径过长（最多 1024 字符）。"],
+    ["obsidian.root_folder must use '/' separators", "库内保存子目录请使用 / 作为分隔符，不要使用反斜杠 \\。"],
+    ["obsidian.root_folder must be a relative path", "库内保存子目录必须是相对于 Vault 根目录的路径，不能以 / 或盘符开头。"],
+    ["obsidian.root_folder must not contain '.' or '..' segments", "库内保存子目录不能包含 . 或 .. 越界路径段。"],
+    ["obsidian.root_folder must not contain empty path segments", "库内保存子目录不能包含空路径段（如 //）。"],
+    ["obsidian.root_folder contains invalid path characters", "库内保存子目录包含非法文件名字符（:*?\"<>|）。"],
+    ["obsidian.root_folder contains control characters", "库内保存子目录包含非法控制字符。"],
+    ["obsidian.root_folder is too long", "库内保存子目录过长（最多 240 字符）。"],
+    ["obsidian.root_folder escapes the Obsidian vault directory", "库内保存子目录（含符号链接目标）超出了 Vault 根目录边界，已拒绝。"],
     ["Unsupported provider", "不支持的模型服务商预设。"],
     ["Forbidden origin or host", "请求来源被本机安全策略拒绝。请通过 http://127.0.0.1:<端口>/ 直接打开配置台。"],
     ["JSON request header required", "请求头校验失败，请刷新页面后重试。"],
@@ -63,6 +86,13 @@
       other_notifiers: [],
       direct_secret_warning: false,
       common_timezones: [],
+      obsidian: {
+        write_mode: "full_wiki",
+        update_index: true,
+        default_root_folder: "Research Radar",
+        vault_env_name: "OBSIDIAN_VAULT_PATH",
+        vault_path_source: "default",
+      },
       config_filename: "config.yaml",
       env_filename: ".env",
     },
@@ -75,6 +105,11 @@
     },
     topics: [],
     rss: [],
+    obsidian: {
+      enabled: false,
+      vault_path: "",
+      root_folder: "Research Radar",
+    },
     feishu: { enabled: false },
     schedule: { timezone: "Asia/Shanghai", send_times: ["09:00"] },
     secrets: { api_key: "", app_id: "", app_secret: "", chat_id: "" },
@@ -248,6 +283,75 @@
     return "";
   }
 
+  function validateObsidianVaultPath(raw, required) {
+    if (typeof raw !== "string") return "Vault 根目录必须是文本。";
+    if (/[\u0000-\u001f\u007f]/.test(raw)) return "Vault 根目录包含非法控制字符。";
+    const cleaned = raw.trim();
+    if (!cleaned) return required ? "启用 Obsidian 输出时，Vault 根目录路径不能为空。" : "";
+    if (cleaned.length > 1024) return "Vault 根目录路径过长（最多 1024 字符）。";
+    if (ENV_PLACEHOLDER_RE.test(cleaned)) return "请填写具体目录路径，不要填写 ${...} 占位符。";
+    const isPosixAbs = cleaned.startsWith("/");
+    const isHome = cleaned === "~" || cleaned.startsWith("~/") || cleaned.startsWith("~\\");
+    const isWinAbs = WINDOWS_DRIVE_RE.test(cleaned);
+    if (!isPosixAbs && !isHome && !isWinAbs) {
+      return "Vault 根目录必须是绝对路径（/ 开头、Windows 盘符）或 ~/ 开头。";
+    }
+    return "";
+  }
+
+  function validateObsidianRootFolder(raw) {
+    if (typeof raw !== "string") return { error: "子目录必须是文本。", normalized: "" };
+    if (/[\u0000-\u001f\u007f]/.test(raw)) return { error: "子目录包含非法控制字符。", normalized: "" };
+    const trimmed = raw.trim();
+    if (trimmed === "") return { error: "", normalized: "" };
+    if (trimmed.includes("\\")) {
+      return { error: "请使用 / 作为目录分隔符，不要使用反斜杠 \\。", normalized: "" };
+    }
+    if (trimmed.startsWith("/")) {
+      return { error: "库内保存子目录必须是相对路径，不能以 / 开头。", normalized: "" };
+    }
+    if (WINDOWS_DRIVE_PREFIX_RE.test(trimmed)) {
+      return { error: "库内保存子目录必须是相对路径，不能包含盘符前缀。", normalized: "" };
+    }
+    const stripped = trimmed.replace(/\/+$/, "");
+    const parts = stripped.split("/");
+    const normalizedParts = [];
+    for (const part of parts) {
+      const cleaned = part.trim();
+      if (!cleaned) return { error: "子目录不能包含空路径段（如 //）。", normalized: "" };
+      if (cleaned === "." || cleaned === "..") {
+        return { error: "子目录不能包含 . 或 .. 越界路径段。", normalized: "" };
+      }
+      if (INVALID_PATH_CHARS_RE.test(cleaned)) {
+        return { error: "子目录包含非法文件名字符（:*?\"<>|）。", normalized: "" };
+      }
+      normalizedParts.push(cleaned);
+    }
+    const normalized = normalizedParts.join("/");
+    if (normalized.length > 240) {
+      return { error: "库内保存子目录过长（最多 240 字符）。", normalized: "" };
+    }
+    return { error: "", normalized };
+  }
+
+  function joinObsidianPreviewPath(vaultPath, rootFolder) {
+    const cleanVault = (vaultPath || "").trim();
+    if (!cleanVault) return "";
+    const sep = cleanVault.includes("\\") && !cleanVault.includes("/") ? "\\" : "/";
+    const base = cleanVault.replace(/[\\/]+$/, "") || cleanVault;
+    if (!rootFolder) return base;
+    const sub = sep === "\\" ? rootFolder.replaceAll("/", "\\") : rootFolder;
+    return base === "/" ? `/${sub}` : `${base}${sep}${sub}`;
+  }
+
+  function getLocalDateIso() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
   function serializeManagedSnapshot() {
     return JSON.stringify({
       llm: {
@@ -267,6 +371,11 @@
         url: r.url.trim(),
         enabled: Boolean(r.enabled),
       })),
+      obsidian: {
+        enabled: Boolean(state.obsidian.enabled),
+        vault_path: state.obsidian.vault_path.trim(),
+        root_folder: state.obsidian.root_folder.trim(),
+      },
       feishu: { enabled: Boolean(state.feishu.enabled) },
       schedule: {
         timezone: state.schedule.timezone.trim(),
@@ -340,6 +449,11 @@
     const enabledRss = state.rss.filter((r) => r.enabled).length;
     $("nav-meta-rss").textContent = `${enabledRss}/${state.rss.length}`;
     $("dot-rss").className = `nav-dot ${enabledRss > 0 ? "is-ok" : ""}`;
+
+    const obsActive = Boolean(state.obsidian.enabled);
+    const obsSub = state.obsidian.root_folder.trim();
+    $("nav-meta-obsidian").textContent = obsActive ? (obsSub ? "子目录" : "根目录") : "关闭";
+    $("dot-obsidian").className = `nav-dot ${obsActive ? (state.obsidian.vault_path.trim() ? "is-ok" : "is-warn") : ""}`;
 
     const feishuActive = Boolean(state.feishu.enabled);
     $("nav-meta-feishu").textContent = feishuActive ? "启用" : "关闭";
@@ -738,6 +852,111 @@
     });
   }
 
+  function updateObsidianPreview() {
+    const obsMeta = state.meta.obsidian || {};
+    const writeMode = obsMeta.write_mode || "full_wiki";
+    const updateIndex = obsMeta.update_index !== false;
+    const modeLabel = OBSIDIAN_MODE_LABELS[writeMode] || writeMode;
+    const enabled = Boolean(state.obsidian.enabled);
+    const rawVault = state.obsidian.vault_path;
+    const rawRoot = state.obsidian.root_folder;
+
+    const vaultErr = validateObsidianVaultPath(rawVault, enabled);
+    const { error: rootErr, normalized: normRoot } = validateObsidianRootFolder(rawRoot);
+    const hasVault = rawVault.trim().length > 0;
+
+    $("obsidian-env-name").textContent = obsMeta.vault_env_name || "OBSIDIAN_VAULT_PATH";
+    $("obsidian-mode-pill").textContent = `模式：${writeMode}（${modeLabel}）`;
+
+    const vaultBadge = $("obsidian-vault-badge");
+    if (vaultErr) {
+      vaultBadge.textContent = "路径有误";
+      vaultBadge.className = "secret-badge is-pending";
+    } else if (hasVault) {
+      vaultBadge.textContent = "已填写 · 存入 .env";
+      vaultBadge.className = "secret-badge is-configured";
+    } else {
+      vaultBadge.textContent = enabled ? "必填" : "未填写";
+      vaultBadge.className = enabled ? "secret-badge is-pending" : "secret-badge";
+    }
+
+    const rootBadge = $("obsidian-root-badge");
+    if (rootErr) {
+      rootBadge.textContent = "子路径无效";
+      rootBadge.className = "pill pill-warn";
+    } else if (!normRoot) {
+      rootBadge.textContent = "Vault 根目录";
+      rootBadge.className = "pill pill-safe";
+    } else if (normRoot === (obsMeta.default_root_folder || "Research Radar")) {
+      rootBadge.textContent = "默认子目录";
+      rootBadge.className = "pill pill-neutral";
+    } else {
+      rootBadge.textContent = "自定义子目录";
+      rootBadge.className = "pill pill-safe";
+    }
+
+    const previewBox = $("obsidian-preview");
+    const statusPill = $("obsidian-preview-status");
+    const pathEl = $("obsidian-preview-path");
+    const filesEl = $("obsidian-preview-files");
+    filesEl.textContent = "";
+
+    const anyErr = vaultErr || rootErr;
+    if (anyErr) {
+      previewBox.className = "obsidian-preview is-error";
+      statusPill.textContent = "校验未通过";
+      statusPill.className = "pill pill-warn";
+      pathEl.textContent = anyErr;
+      return;
+    }
+
+    if (!hasVault) {
+      previewBox.className = "obsidian-preview";
+      statusPill.textContent = enabled ? "待填写 Vault 根目录" : "未启用 · 待填写路径";
+      statusPill.className = enabled ? "pill pill-warn" : "pill pill-neutral";
+      pathEl.textContent = normRoot
+        ? `<Vault 根目录>/${normRoot}/`
+        : "<Vault 根目录>/（直接写入 Vault 根目录）";
+    } else {
+      const target = joinObsidianPreviewPath(rawVault, normRoot);
+      previewBox.className = enabled ? "obsidian-preview is-valid" : "obsidian-preview";
+      statusPill.textContent = enabled ? "启用后将写入此位置" : "未启用 · 预览仅供参考";
+      statusPill.className = enabled ? "pill pill-safe" : "pill pill-neutral";
+      pathEl.textContent = normRoot ? `${target}/` : `${target}/（Vault 根目录）`;
+    }
+
+    const dateStr = getLocalDateIso();
+    const prefix = normRoot ? `${normRoot}/` : "";
+    const entries = [];
+    if (updateIndex && (writeMode === "full_wiki" || writeMode === "topic_wiki")) {
+      entries.push(["总览索引", `${prefix}Index.md`]);
+    }
+    entries.push(["每日简报", `${prefix}Daily/${dateStr}.md`]);
+    if (writeMode === "full_wiki" || writeMode === "topic_wiki") {
+      entries.push(["主题枢纽", `${prefix}Topics/<主题名>.md`]);
+    }
+    if (writeMode === "full_wiki") {
+      entries.push(["单篇条目", `${prefix}Items/${dateStr} - <标题> (<id>).md`]);
+    }
+    for (const [role, relPath] of entries) {
+      filesEl.appendChild(
+        el("li", {}, [
+          el("span", { class: "obsidian-file-role", text: `${role}：` }),
+          el("code", { text: relPath }),
+        ])
+      );
+    }
+  }
+
+  function renderObsidian() {
+    $("obsidian-enabled").checked = Boolean(state.obsidian.enabled);
+    $("obsidian-enabled-label").textContent = state.obsidian.enabled ? "已启用" : "已关闭";
+    $("obsidian-fields").classList.toggle("is-muted", !state.obsidian.enabled);
+    $("obsidian-vault-path").value = state.obsidian.vault_path;
+    $("obsidian-root-folder").value = state.obsidian.root_folder;
+    updateObsidianPreview();
+  }
+
   function renderFeishu() {
     $("feishu-enabled").checked = Boolean(state.feishu.enabled);
     $("feishu-enabled-label").textContent = state.feishu.enabled ? "已启用" : "已关闭";
@@ -801,6 +1020,7 @@
     renderLlm();
     renderTopics();
     renderRss();
+    renderObsidian();
     renderFeishu();
     renderTimezones();
     renderSchedule();
@@ -836,6 +1056,13 @@
       url: r.url || "",
       enabled: r.enabled !== false,
     }));
+    state.obsidian = {
+      enabled: Boolean(configData.obsidian?.enabled),
+      vault_path: typeof configData.obsidian?.vault_path === "string" ? configData.obsidian.vault_path : "",
+      root_folder: typeof configData.obsidian?.root_folder === "string"
+        ? configData.obsidian.root_folder
+        : (state.meta.obsidian?.default_root_folder || "Research Radar"),
+    };
     state.feishu = { enabled: Boolean(configData.feishu?.enabled) };
     state.schedule = {
       timezone: configData.schedule?.timezone || "Asia/Shanghai",
@@ -950,6 +1177,12 @@
       if (urlErr) record(`err-rss-url-${r._uid}`, `rss-url-${r._uid}`, `RSS #${idx + 1}：${urlErr}`);
     });
 
+    // Obsidian
+    const vaultErr = validateObsidianVaultPath(state.obsidian.vault_path, Boolean(state.obsidian.enabled));
+    if (vaultErr) record("err-obsidian-vault-path", "obsidian-vault-path", `Obsidian：${vaultErr}`);
+    const { error: rootErr } = validateObsidianRootFolder(state.obsidian.root_folder);
+    if (rootErr) record("err-obsidian-root-folder", "obsidian-root-folder", `Obsidian 库内子目录：${rootErr}`);
+
     // Schedule
     const tz = state.schedule.timezone.trim();
     if (!tz || tz.length > 100) {
@@ -994,6 +1227,11 @@
         url: r.url.trim(),
         enabled: Boolean(r.enabled),
       })),
+      obsidian: {
+        enabled: Boolean(state.obsidian.enabled),
+        vault_path: state.obsidian.vault_path.trim(),
+        root_folder: state.obsidian.root_folder.trim(),
+      },
       feishu,
       schedule: {
         timezone: state.schedule.timezone.trim(),
@@ -1060,7 +1298,7 @@
   }
 
   function setupNavHighlight() {
-    const sections = ["section-llm", "section-topics", "section-rss", "section-feishu", "section-schedule", "section-deploy"];
+    const sections = ["section-llm", "section-topics", "section-rss", "section-obsidian", "section-feishu", "section-schedule", "section-deploy"];
     const setActive = (id) => {
       document.querySelectorAll("[data-nav]").forEach((link) => {
         link.classList.toggle("active", link.getAttribute("data-nav") === id);
@@ -1115,6 +1353,49 @@
 
     $("llm-model").addEventListener("input", (e) => {
       state.llm.model = e.target.value;
+      updateDirtyState();
+    });
+
+    $("obsidian-enabled").addEventListener("change", (e) => {
+      state.obsidian.enabled = e.target.checked;
+      $("obsidian-enabled-label").textContent = state.obsidian.enabled ? "已启用" : "已关闭";
+      $("obsidian-fields").classList.toggle("is-muted", !state.obsidian.enabled);
+      updateObsidianPreview();
+      updateDirtyState();
+    });
+
+    $("obsidian-vault-path").addEventListener("input", (e) => {
+      state.obsidian.vault_path = e.target.value;
+      $("err-obsidian-vault-path").classList.add("hidden");
+      $("obsidian-vault-path").classList.remove("is-invalid");
+      updateObsidianPreview();
+      updateDirtyState();
+    });
+
+    $("obsidian-root-folder").addEventListener("input", (e) => {
+      state.obsidian.root_folder = e.target.value;
+      $("err-obsidian-root-folder").classList.add("hidden");
+      $("obsidian-root-folder").classList.remove("is-invalid");
+      updateObsidianPreview();
+      updateDirtyState();
+    });
+
+    $("btn-obsidian-default-folder").addEventListener("click", () => {
+      const def = state.meta.obsidian?.default_root_folder || "Research Radar";
+      state.obsidian.root_folder = def;
+      $("obsidian-root-folder").value = def;
+      $("err-obsidian-root-folder").classList.add("hidden");
+      $("obsidian-root-folder").classList.remove("is-invalid");
+      updateObsidianPreview();
+      updateDirtyState();
+    });
+
+    $("btn-obsidian-root-empty").addEventListener("click", () => {
+      state.obsidian.root_folder = "";
+      $("obsidian-root-folder").value = "";
+      $("err-obsidian-root-folder").classList.add("hidden");
+      $("obsidian-root-folder").classList.remove("is-invalid");
+      updateObsidianPreview();
       updateDirtyState();
     });
 
@@ -1197,6 +1478,12 @@
         target.focus({ preventScroll: true });
       }
     });
+
+    // Obsidian
+    const vaultErr = validateObsidianVaultPath(state.obsidian.vault_path, Boolean(state.obsidian.enabled));
+    if (vaultErr) record("err-obsidian-vault-path", "obsidian-vault-path", `Obsidian：${vaultErr}`);
+    const { error: rootErr } = validateObsidianRootFolder(state.obsidian.root_folder);
+    if (rootErr) record("err-obsidian-root-folder", "obsidian-root-folder", `Obsidian 库内子目录：${rootErr}`);
 
     // Schedule
     $("schedule-timezone").addEventListener("input", (e) => {

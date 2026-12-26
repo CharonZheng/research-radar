@@ -45,6 +45,7 @@
       <a href="#section-llm" class="tab-chip active" data-nav="section-llm">模型服务</a>
       <a href="#section-topics" class="tab-chip" data-nav="section-topics">研究主题</a>
       <a href="#section-rss" class="tab-chip" data-nav="section-rss">RSS 源</a>
+      <a href="#section-obsidian" class="tab-chip" data-nav="section-obsidian">Obsidian</a>
       <a href="#section-feishu" class="tab-chip" data-nav="section-feishu">飞书推送</a>
       <a href="#section-schedule" class="tab-chip" data-nav="section-schedule">时间时区</a>
       <a href="#section-deploy" class="tab-chip" data-nav="section-deploy">生效说明</a>
@@ -68,6 +69,11 @@
           <span class="nav-dot" id="dot-rss"></span>
           <span class="nav-label">RSS 订阅源</span>
           <span class="nav-meta" id="nav-meta-rss">0</span>
+        </a>
+        <a href="#section-obsidian" class="side-link" data-nav="section-obsidian">
+          <span class="nav-dot" id="dot-obsidian"></span>
+          <span class="nav-label">Obsidian 输出</span>
+          <span class="nav-meta" id="nav-meta-obsidian">关闭</span>
         </a>
         <a href="#section-feishu" class="side-link" data-nav="section-feishu">
           <span class="nav-dot" id="dot-feishu"></span>
@@ -141,7 +147,7 @@
         <div class="intro-top">
           <div>
             <h1>欢迎使用 Research Radar 本地配置台</h1>
-            <p class="intro-sub">无需手写 YAML，3 步即可完成模型、研究领域、订阅源、飞书与推送时间设置。所有敏感凭据仅写入本机 <code>.env</code>（权限 <code>0600</code>），绝不回显。</p>
+            <p class="intro-sub">无需手写 YAML，3 步即可完成模型、研究领域、订阅源、Obsidian、飞书与推送时间设置。所有敏感凭据仅写入本机 <code>.env</code>（权限 <code>0600</code>），绝不回显。</p>
           </div>
           <div class="security-badges">
             <span class="mini-badge">零外部前端资源</span>
@@ -270,7 +276,62 @@
           </div>
         </section>
 
-        <!-- 4. Feishu -->
+        <!-- 4. Obsidian -->
+        <section id="section-obsidian" class="card section-card" tabindex="-1">
+          <div class="card-head">
+            <div>
+              <h2>Obsidian 知识库输出</h2>
+              <p class="card-desc">将精选日报增量写入本地 Obsidian Vault（LLM Wiki 双链格式）。支持留空子目录直接写入 Vault 根目录，绝不改动其他目录及手写笔记。</p>
+            </div>
+            <label class="switch">
+              <input id="obsidian-enabled" type="checkbox">
+              <span class="switch-track"></span>
+              <span class="switch-text" id="obsidian-enabled-label">已关闭</span>
+            </label>
+          </div>
+          <div id="obsidian-fields" class="card-body">
+            <div class="grid-2">
+              <div class="field-group">
+                <div class="field-label-row">
+                  <label for="obsidian-vault-path">Vault 根目录路径（<code id="obsidian-env-name" class="inline-code">OBSIDIAN_VAULT_PATH</code>）</label>
+                  <span id="obsidian-vault-badge" class="secret-badge">未填写</span>
+                </div>
+                <input id="obsidian-vault-path" type="text" class="input mono" placeholder="例如：/Users/you/Documents/我的 Obsidian 库" autocomplete="off" spellcheck="false">
+                <p class="field-hint">请手填绝对路径或 <code>~/</code> 开头路径（支持中文与空格）。保存后真实路径仅写入本机 <code>.env</code>（<code>0600</code>），<code>config.yaml</code> 保留环境变量占位符。</p>
+                <p id="err-obsidian-vault-path" class="field-error hidden"></p>
+              </div>
+
+              <div class="field-group">
+                <div class="field-label-row">
+                  <label for="obsidian-root-folder">库内保存子目录（可选，<code>root_folder</code>）</label>
+                  <span id="obsidian-root-badge" class="pill pill-neutral">默认子目录</span>
+                </div>
+                <input id="obsidian-root-folder" type="text" class="input mono" placeholder="留空则直接写入 Vault 根目录（默认 Research Radar）" autocomplete="off" spellcheck="false">
+                <div class="quick-chips">
+                  <button type="button" class="chip-btn" id="btn-obsidian-default-folder">设为 Research Radar</button>
+                  <button type="button" class="chip-btn" id="btn-obsidian-root-empty">写入根目录（留空）</button>
+                </div>
+                <p class="field-hint">相对 Vault 根目录的子路径，支持中文、空格和多级 <code>/</code>（如 <code>AI 热点/每日归档</code>）。禁止 <code>/</code> 开头、反斜杠 <code>\</code> 或 <code>..</code> 越界。</p>
+                <p id="err-obsidian-root-folder" class="field-error hidden"></p>
+              </div>
+            </div>
+
+            <div id="obsidian-preview" class="obsidian-preview" aria-live="polite">
+              <div class="obsidian-preview-head">
+                <div class="obsidian-preview-title">
+                  <strong>实际写入位置预览</strong>
+                  <span id="obsidian-mode-pill" class="pill pill-neutral">模式：full_wiki</span>
+                </div>
+                <span id="obsidian-preview-status" class="pill pill-neutral">未启用</span>
+              </div>
+              <div id="obsidian-preview-path" class="obsidian-preview-path mono">—</div>
+              <ul id="obsidian-preview-files" class="obsidian-preview-files"></ul>
+              <p class="field-hint">保存仅更新本地配置与 <code>.env</code>，不会创建目录或写入笔记；现有 <code>write_mode</code>、<code>dedup_by</code>、<code>update_index</code> 与 <code>default_tags</code> 将原样保留。</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. Feishu -->
         <section id="section-feishu" class="card section-card" tabindex="-1">
           <div class="card-head">
             <div>
@@ -340,7 +401,7 @@
           </div>
         </section>
 
-        <!-- 5. Schedule -->
+        <!-- 6. Schedule -->
         <section id="section-schedule" class="card section-card" tabindex="-1">
           <div class="card-head">
             <div>
@@ -388,7 +449,7 @@
           </div>
         </section>
 
-        <!-- 6. Deployment & Effect explanation -->
+        <!-- 7. Deployment & Effect explanation -->
         <section id="section-deploy" class="card section-card" tabindex="-1">
           <div class="card-head">
             <div>

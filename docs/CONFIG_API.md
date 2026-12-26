@@ -27,7 +27,9 @@ requires a separate deliberate reinstall, which this API never performs.
 - `GET /api/meta` returns non-secret UI metadata: provider presets (from
   `LLM_PRESETS`), boolean-only `configured_secrets` presence flags,
   `reserved_source_ids`, other retained source/notifier types,
-  `direct_secret_warning`, and common IANA timezone labels. No secret value,
+  `direct_secret_warning`, read-only `obsidian` context (`write_mode`,
+  `update_index`, `default_root_folder`, `vault_env_name`,
+  `vault_path_source`), and common IANA timezone labels. No secret value,
   length, or prefix is ever returned.
 - `GET /api/config` returns managed fields and a `revision` SHA-256 string.
 - `PUT /api/config` applies supplied managed sections. Include the latest
@@ -55,6 +57,11 @@ Example PUT body (sections may be omitted; `revision` is always required):
   },
   "topics": [{"id": "health-ai", "name": "Health AI", "keywords": ["clinical AI"]}],
   "rss": [{"id": "lab-feed", "name": "Lab feed", "url": "https://example.org/feed.xml", "enabled": true}],
+  "obsidian": {
+    "enabled": true,
+    "vault_path": "/path/to/My Obsidian Vault",
+    "root_folder": "Research Radar"
+  },
   "feishu": {
     "enabled": true,
     "app_id": "<write-only value>",
@@ -86,6 +93,18 @@ Replacing `topics` or `rss` with a new list adds, edits, or removes entries.
 Other source types and unmanaged topic/source settings are retained. RSS URLs
 must be HTTPS and cannot directly name localhost or private IP addresses.
 Timezone must be a valid IANA name, and push times use 24-hour `HH:MM`.
+
+For `obsidian`, `vault_path` is an editable local absolute path (or `~/...` /
+Windows drive path, supporting Unicode and spaces). Saves write the concrete
+path to `.env` (mode `0600`, under the existing `${VAR}` name or
+`OBSIDIAN_VAULT_PATH`) and keep `${...}` in `config.yaml`. Unmanaged fields
+(`write_mode`, `dedup_by`, `update_index`, `default_tags`) are preserved.
+`root_folder` is an optional relative subdirectory inside the Vault: omitting
+the key or `null` defaults to `"Research Radar"`, while explicit `""` writes
+directly to the Vault root. Paths starting with `/`, drive prefixes, `\`,
+empty segments (`//`), `.` / `..`, illegal filename chars, control chars, or
+symlinks resolving outside the Vault are rejected without echoing paths in
+errors.
 
 The `feishu_app` channel uses an internal Feishu app ID and secret to obtain a
 tenant access token, then sends a post to `FEISHU_CHAT_ID`. The app needs

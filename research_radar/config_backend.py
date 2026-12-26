@@ -17,8 +17,17 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
-from research_radar.config import TIME_HHMM_RE, default_config_dict
+from research_radar.config import (
+    ENV_VAR_RE,
+    TIME_HHMM_RE,
+    default_config_dict,
+    normalize_obsidian_root_folder,
+    resolve_obsidian_target,
+    validate_obsidian_vault_path,
+)
 from research_radar.llm.presets import LLM_PRESETS
+
+DEFAULT_OBSIDIAN_VAULT_ENV = "OBSIDIAN_VAULT_PATH"
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 STATIC_FILES = {
@@ -109,6 +118,37 @@ def _url(value: Any, label: str, local: bool = False) -> str:
     return raw
 
 
+def _obsidian_vault_env_name(raw_value: Any) -> str:
+    if isinstance(raw_value, str):
+        match = ENV_VAR_RE.fullmatch(raw_value.strip())
+        if match:
+            return match.group(1)
+    return DEFAULT_OBSIDIAN_VAULT_ENV
+
+
+def _resolve_obsidian_vault_display(raw_value: Any, env_values: Dict[str, str]) -> str:
+    if not isinstance(raw_value, str):
+        return ""
+    stripped = raw_value.strip()
+    if not stripped:
+        return ""
+    match = ENV_VAR_RE.fullmatch(stripped)
+    if match:
+        var_name = match.group(1)
+        default = match.group(2) if match.group(2) is not None else ""
+        return env_values.get(var_name, default)
+    return stripped
+
+
+def _env_line_key(line: str) -> str:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#") or "=" not in stripped:
+        return ""
+    if stripped.startswith("export "):
+        stripped = stripped[7:].strip()
+    return stripped.split("=", 1)[0].strip()
+
+
 def _atomic_write(path: Path, content: str, mode: int = 0o600) -> None:
     if path.is_symlink():
         raise ConfigError("Refusing symlink configuration path")
@@ -173,10 +213,15 @@ class ConfigStore:
     def read(self) -> Dict[str, Any]:
         with self.lock:
             raw, revision = self._raw()
+            env_values = self._parse_env_file_readonly()
         defaults = default_config_dict()
         llm = {**defaults["llm"], **(raw.get("llm") or {})}
         schedule = {**defaults["schedule"], **(raw.get("schedule") or {})}
         app = {**defaults["app"], **(raw.get("app") or {})}
+        obs_raw = raw.get("obsidian") or {}
+        raw_root = obs_raw.get("root_folder")
+        root_folder = defaults["obsidian"]["root_folder"] if raw_root is None else str(raw_root)
+        vault_path = _resolve_obsidian_vault_display(obs_raw.get("vault_path"), env_values)
         feishu = next((n for n in (raw.get("notifiers") or []) if n.get("type") == "feishu_app"), {})
         sources = raw.get("sources")
         if sources is None:
@@ -187,6 +232,11 @@ class ConfigStore:
             "topics": [{key: t.get(key, [] if key == "keywords" else "") for key in ("id", "name", "keywords")} for t in (raw.get("topics") or [])],
             "rss": [{key: s.get(key) for key in ("id", "name", "url", "enabled")}
                     for s in sources if s.get("type") == "rss"],
+            "obsidian": {
+                "enabled": bool(obs_raw.get("enabled", defaults["obsidian"]["enabled"])),
+                "vault_path": vault_path,
+                "root_folder": root_folder,
+            },
             "feishu": {"enabled": bool(feishu.get("enabled", False))},
             "schedule": {"timezone": app["timezone"], "send_times": (schedule.get("send") or {}).get("times", ["09:00"])},
             "secret_fields": list(ENV_NAMES),
@@ -197,6 +247,15 @@ class ConfigStore:
             raw, _ = self._raw()
             env_values = self._parse_env_file_readonly()
         defaults = default_config_dict()
+        obs_raw = raw.get("obsidian") or {}
+        obs = {**defaults["obsidian"], **obs_raw}
+        raw_vault_cfg = obs_raw.get("vault_path")
+        if isinstance(raw_vault_cfg, str) and ENV_VAR_RE.fullmatch(raw_vault_cfg.strip()):
+            vault_path_source = "env"
+        elif isinstance(raw_vault_cfg, str) and raw_vault_cfg.strip():
+            vault_path_source = "literal"
+        else:
+            vault_path_source = "default"
         sources = raw.get("sources")
         if sources is None:
             sources = defaults["sources"]
@@ -243,17 +302,25 @@ class ConfigStore:
             "other_notifiers": other_notifiers,
             "direct_secret_warning": direct_secret_warning,
             "common_timezones": list(COMMON_TIMEZONES),
+            "obsidian": {
+                "write_mode": str(obs.get("write_mode") or "full_wiki"),
+                "update_index": bool(obs.get("update_index", True)),
+                "default_root_folder": defaults["obsidian"]["root_folder"],
+                "vault_env_name": _obsidian_vault_env_name(raw_vault_cfg),
+                "vault_path_source": vault_path_source,
+            },
             "config_filename": self.config_path.name,
             "env_filename": self.env_path.name,
         }
 
     def save(self, body: Any) -> Dict[str, Any]:
-        payload = _fields(body, {"revision", "llm", "topics", "rss", "feishu", "schedule"}, "request")
+        payload = _fields(body, {"revision", "llm", "topics", "rss", "obsidian", "feishu", "schedule"}, "request")
         with self.lock:
             raw, revision = self._raw()
             if payload.get("revision") != revision:
                 raise ConfigError("Configuration changed; reload before saving")
-            secrets: Dict[str, str] = {}
+            defaults = default_config_dict()
+            env_updates: Dict[str, str] = {}
             if "llm" in payload:
                 item = _fields(payload["llm"], {"enabled", "provider", "base_url", "model", "api_key"}, "llm")
                 provider = _text(item.get("provider"), "provider", 40).lower()
@@ -269,7 +336,7 @@ class ConfigStore:
                 raw["llm"] = {**(raw.get("llm") or {}), "enabled": item["enabled"], "provider": provider,
                               "protocol": preset["protocol"], "base_url": base_url, "model": model, "api_key_env": ENV_NAMES["api_key"]}
                 if "api_key" in item:
-                    secrets[ENV_NAMES["api_key"]] = _text(item["api_key"], "api_key", 4096)
+                    env_updates[ENV_NAMES["api_key"]] = _text(item["api_key"], "api_key", 4096)
             if "topics" in payload:
                 if not isinstance(payload["topics"], list) or len(payload["topics"]) > 100:
                     raise ConfigError("Invalid topics")
@@ -307,6 +374,61 @@ class ConfigStore:
                     rss.append({**old.get(sid, {}), "id": sid, "type": "rss", "name": _text(s.get("name"), "rss.name"),
                                 "url": _url(s.get("url"), "rss"), "enabled": s["enabled"], "max_items": old.get(sid, {}).get("max_items", 10)})
                 raw["sources"] = other + rss
+            if "obsidian" in payload:
+                item = _fields(payload["obsidian"], {"enabled", "vault_path", "root_folder"}, "obsidian")
+                if not isinstance(item.get("enabled"), bool):
+                    raise ConfigError("Invalid obsidian.enabled")
+                obs_existing = dict(raw.get("obsidian") or {})
+                raw_vault_cfg = obs_existing.get("vault_path")
+                env_name = _obsidian_vault_env_name(raw_vault_cfg)
+                existing_env = self._parse_env_file_readonly()
+                if "vault_path" in item:
+                    try:
+                        vault_val = validate_obsidian_vault_path(
+                            item["vault_path"],
+                            required=item["enabled"],
+                            reject_env_placeholder=True,
+                            check_filesystem=True,
+                        )
+                    except ValueError as exc:
+                        raise ConfigError(str(exc)) from None
+                else:
+                    vault_val = _resolve_obsidian_vault_display(raw_vault_cfg, existing_env)
+                    try:
+                        validate_obsidian_vault_path(
+                            vault_val,
+                            required=item["enabled"],
+                            reject_env_placeholder=False,
+                            check_filesystem=True,
+                        )
+                    except ValueError as exc:
+                        raise ConfigError(str(exc)) from None
+                if "root_folder" in item:
+                    try:
+                        root_folder = normalize_obsidian_root_folder(item["root_folder"])
+                    except ValueError as exc:
+                        raise ConfigError(str(exc)) from None
+                else:
+                    raw_root = obs_existing.get("root_folder")
+                    try:
+                        root_folder = normalize_obsidian_root_folder(
+                            defaults["obsidian"]["root_folder"] if raw_root is None else raw_root
+                        )
+                    except ValueError as exc:
+                        raise ConfigError(str(exc)) from None
+                if vault_val and (vault_val.startswith("/") or vault_val.startswith("~")):
+                    try:
+                        resolve_obsidian_target(Path(vault_val), root_folder)
+                    except ValueError as exc:
+                        raise ConfigError(str(exc)) from None
+                raw["obsidian"] = {
+                    **obs_existing,
+                    "enabled": item["enabled"],
+                    "vault_path": f"${{{env_name}}}",
+                    "root_folder": root_folder,
+                }
+                if "vault_path" in item and (vault_val or env_name in existing_env):
+                    env_updates[env_name] = vault_val
             if "feishu" in payload:
                 item = _fields(payload["feishu"], {"enabled", "app_id", "app_secret", "chat_id"}, "feishu")
                 if not isinstance(item.get("enabled"), bool):
@@ -321,7 +443,7 @@ class ConfigStore:
                 raw["notifiers"] = ns
                 for key in ("app_id", "app_secret", "chat_id"):
                     if key in item:
-                        secrets[ENV_NAMES[key]] = _text(item[key], key, 4096)
+                        env_updates[ENV_NAMES[key]] = _text(item[key], key, 4096)
             if "schedule" in payload:
                 item = _fields(payload["schedule"], {"timezone", "send_times"}, "schedule")
                 tz = _text(item.get("timezone"), "timezone", 100)
@@ -339,12 +461,12 @@ class ConfigStore:
                 if any(key in section for key in ("api_key", "app_secret", "chat_id", "webhook_url")):
                     raise ConfigError("Direct secrets in YAML are unsupported by the settings API")
             candidate = yaml.safe_dump(raw, allow_unicode=True, sort_keys=False)
-            if secrets:
+            if env_updates:
                 lines = self.env_path.read_text(encoding="utf-8").splitlines() if self.env_path.exists() else []
-                if any("\n" in v or "\r" in v for v in secrets.values()):
-                    raise ConfigError("Invalid secret")
-                kept = [line for line in lines if line.split("=", 1)[0].strip() not in secrets]
-                kept.extend(f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in secrets.items())
+                if any("\n" in v or "\r" in v for v in env_updates.values()):
+                    raise ConfigError("Invalid env value")
+                kept = [line for line in lines if _env_line_key(line) not in env_updates]
+                kept.extend(f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in env_updates.items())
                 _atomic_write(self.env_path, "\n".join(kept) + "\n")
             _atomic_write(self.config_path, candidate)
         return self.read()

@@ -63,7 +63,7 @@ python3 -m research_radar --help
 
 ### 方式一（首次部署最直观）：本地可视化配置台（Web UI）
 
-安装包内置零外部资源的响应式中文配置界面，仅监听本机回环地址 `127.0.0.1`，可直接完成模型（OpenAI / Claude / DeepSeek / GLM / MiniMax / 本地模型 / 自定义及其他兼容预设）、研究主题关键词、HTTPS RSS 源、飞书内部应用与会话 ID、推送时间与时区设置：
+安装包内置零外部资源的响应式中文配置界面，仅监听本机回环地址 `127.0.0.1`，可直接完成模型（OpenAI / Claude / DeepSeek / GLM / MiniMax / 本地模型 / 自定义及其他兼容预设）、研究主题关键词、HTTPS RSS 源、Obsidian Vault 根目录与可选库内子目录（带实际写入位置预览）、飞书内部应用与会话 ID、推送时间与时区设置：
 
 ```bash
 # 1. 如果尚未创建 config.yaml，可先复制模板
@@ -304,7 +304,7 @@ LLM_API_KEY=your-api-key-here
 obsidian:
   enabled: true
   vault_path: "${OBSIDIAN_VAULT_PATH}"  # 真实本地路径写在 .env，不要写死在 config.yaml
-  root_folder: "Research Radar"         # 所有自动生成的笔记集中在此子目录，不触碰 Vault 其他目录
+  root_folder: "Research Radar"         # 可选库内子目录（支持中文、空格与多级 /）；设为 "" 直接写入 Vault 根目录，缺省为 "Research Radar"
   write_mode: "full_wiki"               # full_wiki | topic_wiki | daily_only
   dedup_by: "canonical_id"              # canonical_id | url
   update_index: true                    # 是否自动维护 Index.md 总览 MOC

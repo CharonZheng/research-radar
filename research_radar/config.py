@@ -13,6 +13,91 @@ import yaml
 
 ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 TIME_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+WINDOWS_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+INVALID_PATH_CHARS_RE = re.compile(r'[:*?"<>|]')
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def normalize_obsidian_root_folder(value: Any) -> str:
+    """Validate and normalize an optional relative subdirectory inside an Obsidian vault."""
+    if not isinstance(value, str):
+        raise ValueError("obsidian.root_folder must be a string.")
+    if _has_control_chars(value):
+        raise ValueError("obsidian.root_folder contains control characters.")
+    raw = value.strip()
+    if raw == "":
+        return ""
+    if "\\" in raw:
+        raise ValueError("obsidian.root_folder must use '/' separators, not '\\'.")
+    if raw.startswith("/"):
+        raise ValueError("obsidian.root_folder must be a relative path inside the Vault.")
+    if WINDOWS_DRIVE_PREFIX_RE.match(raw):
+        raise ValueError("obsidian.root_folder must be a relative path inside the Vault.")
+    trimmed = raw.rstrip("/")
+    parts = trimmed.split("/")
+    normalized_parts: List[str] = []
+    for part in parts:
+        cleaned = part.strip()
+        if not cleaned:
+            raise ValueError("obsidian.root_folder must not contain empty path segments.")
+        if cleaned in (".", ".."):
+            raise ValueError("obsidian.root_folder must not contain '.' or '..' segments.")
+        if INVALID_PATH_CHARS_RE.search(cleaned):
+            raise ValueError("obsidian.root_folder contains invalid path characters.")
+        normalized_parts.append(cleaned)
+    result = "/".join(normalized_parts)
+    if len(result) > 240:
+        raise ValueError("obsidian.root_folder is too long (max 240 characters).")
+    return result
+
+
+def validate_obsidian_vault_path(
+    value: Any,
+    *,
+    required: bool = False,
+    reject_env_placeholder: bool = False,
+    check_filesystem: bool = False,
+) -> str:
+    """Validate an Obsidian Vault root directory string."""
+    if not isinstance(value, str):
+        raise ValueError("obsidian.vault_path must be a string.")
+    if _has_control_chars(value):
+        raise ValueError("obsidian.vault_path contains control characters.")
+    cleaned = value.strip()
+    if not cleaned:
+        if required:
+            raise ValueError("obsidian.vault_path is empty while obsidian.enabled is true.")
+        return ""
+    if len(cleaned) > 1024:
+        raise ValueError("obsidian.vault_path is too long (max 1024 characters).")
+    if reject_env_placeholder and ENV_VAR_RE.search(cleaned):
+        raise ValueError("obsidian.vault_path must be a concrete directory path.")
+    is_posix_abs = cleaned.startswith("/")
+    is_home = cleaned == "~" or cleaned.startswith("~/") or cleaned.startswith("~\\")
+    is_win_abs = bool(WINDOWS_DRIVE_RE.match(cleaned))
+    if not (is_posix_abs or is_home or is_win_abs):
+        raise ValueError("obsidian.vault_path must be an absolute path or start with '~/'.")
+    if check_filesystem and (is_posix_abs or is_home):
+        resolved = Path(cleaned).expanduser().resolve()
+        if resolved.exists() and not resolved.is_dir():
+            raise ValueError("obsidian.vault_path exists but is not a directory.")
+    return cleaned
+
+
+def resolve_obsidian_target(vault_path: Path, root_folder: str) -> Path:
+    """Resolve the Obsidian output directory and ensure it stays inside the Vault."""
+    base = vault_path.expanduser().resolve()
+    norm_root = normalize_obsidian_root_folder(root_folder)
+    target = (base / norm_root).resolve() if norm_root else base
+    try:
+        target.relative_to(base)
+    except ValueError:
+        raise ValueError("obsidian.root_folder escapes the Obsidian vault directory.") from None
+    return target
 
 
 def load_env_file(env_path: Path, override: bool = False) -> Dict[str, str]:
@@ -324,6 +409,15 @@ class AppConfig:
             vpath = self.obsidian_vault_path()
             if not vpath:
                 errors.append("obsidian.vault_path is empty while obsidian.enabled is true.")
+            raw_root = obs.get("root_folder")
+            try:
+                norm_root = normalize_obsidian_root_folder(
+                    "Research Radar" if raw_root is None else raw_root
+                )
+                if vpath:
+                    resolve_obsidian_target(vpath, norm_root)
+            except ValueError as exc:
+                errors.append(str(exc))
             write_mode = obs.get("write_mode", "full_wiki")
             if write_mode not in ("full_wiki", "topic_wiki", "daily_only"):
                 errors.append(f"Invalid obsidian.write_mode `{write_mode}`.")

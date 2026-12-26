@@ -300,3 +300,144 @@ def test_package_data_includes_web_assets():
     web_dir = _Path(__file__).resolve().parent.parent / "research_radar" / "web"
     for name in ("index.html", "styles.css", "app.js"):
         assert (web_dir / name).is_file()
+
+
+def test_obsidian_config_save_reload_preservation_and_pipeline_output(tmp_path: Path, monkeypatch):
+    vault = tmp_path / "我的 Obsidian 库"
+    vault.mkdir()
+    outside = tmp_path / "outside dir"
+    outside.mkdir()
+    (vault / "escape_sym").symlink_to(outside)
+
+    config_path = tmp_path / "config.yaml"
+    env_path = tmp_path / ".env"
+    initial = default_config_dict()
+    initial["app"]["data_dir"] = str(tmp_path / "data")
+    initial["llm"]["enabled"] = False
+    initial["obsidian"] = {
+        "enabled": False,
+        "vault_path": "${OBSIDIAN_VAULT_PATH}",
+        "root_folder": "Research Radar",
+        "write_mode": "topic_wiki",
+        "dedup_by": "url",
+        "update_index": False,
+        "default_tags": ["custom-tag"],
+    }
+    initial["sources"] = [
+        {"id": "test-rss", "type": "rss", "name": "Test RSS", "enabled": True, "url": "https://example.org/feed.xml"}
+    ]
+    save_config(initial, config_path)
+    monkeypatch.delenv("OBSIDIAN_VAULT_PATH", raising=False)
+
+    store = ConfigStore(config_path, env_path)
+    meta = store.meta()
+    assert meta["obsidian"]["write_mode"] == "topic_wiki"
+    assert meta["obsidian"]["update_index"] is False
+    assert meta["obsidian"]["default_root_folder"] == "Research Radar"
+    assert meta["obsidian"]["vault_env_name"] == "OBSIDIAN_VAULT_PATH"
+
+    rev = store.read()["revision"]
+    # Invalid subpath / vault cases must fail without leaking private path
+    for bad_obs in (
+        {"enabled": True, "vault_path": "", "root_folder": "Research Radar"},
+        {"enabled": True, "vault_path": "relative/path", "root_folder": ""},
+        {"enabled": True, "vault_path": "${OBSIDIAN_VAULT_PATH}", "root_folder": ""},
+        {"enabled": True, "vault_path": str(vault), "root_folder": "../escape"},
+        {"enabled": True, "vault_path": str(vault), "root_folder": "/abs/escape"},
+        {"enabled": True, "vault_path": str(vault), "root_folder": "a\\b"},
+        {"enabled": True, "vault_path": str(vault), "root_folder": "escape_sym"},
+    ):
+        with pytest.raises(ConfigError) as exc_info:
+            store.save({"revision": rev, "obsidian": bad_obs})
+        assert str(vault) not in str(exc_info.value)
+
+    # Save valid Chinese + space vault & subfolder
+    saved = store.save({
+        "revision": rev,
+        "obsidian": {
+            "enabled": True,
+            "vault_path": str(vault),
+            "root_folder": "AI 热点/每日 归档",
+        },
+    })
+    assert saved["obsidian"] == {
+        "enabled": True,
+        "vault_path": str(vault),
+        "root_folder": "AI 热点/每日 归档",
+    }
+    yaml_text = config_path.read_text(encoding="utf-8")
+    assert "${OBSIDIAN_VAULT_PATH}" in yaml_text
+    assert str(vault) not in yaml_text
+    assert "write_mode: topic_wiki" in yaml_text
+    assert "dedup_by: url" in yaml_text
+    assert "update_index: false" in yaml_text
+    assert "custom-tag" in yaml_text
+    assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
+    assert load_env_file(env_path, override=True)["OBSIDIAN_VAULT_PATH"] == str(vault)
+
+    # Omitting obsidian keeps existing config unchanged
+    rev2 = saved["revision"]
+    store.save({"revision": rev2, "schedule": {"timezone": "Asia/Shanghai", "send_times": ["09:30"]}})
+    assert store.read()["obsidian"]["root_folder"] == "AI 热点/每日 归档"
+
+    # Real offline pipeline run writes into the configured Chinese+space subfolder
+    loaded = load_config(config_path, env_path)
+    rss = "<rss><channel><item><title>Chinese Path Test</title><link>https://example.org/post1</link><description>Offline summary</description></item></channel></rss>"
+    report = RadarPipeline(loaded, http_fetcher=lambda url, **kwargs: rss).run(skip_llm=True, skip_notify=True, date_str="2026-12-26")
+    assert report.obsidian_report is not None
+    assert (vault / "AI 热点" / "每日 归档" / "Daily" / "2026-12-26.md").is_file()
+    assert not (vault / "AI 热点" / "每日 归档" / "Index.md").exists()  # update_index=False preserved
+    assert not (vault / "AI 热点" / "每日 归档" / "Items").exists()     # topic_wiki preserved
+
+    # Save explicit empty root_folder -> writes directly into vault root
+    rev3 = store.read()["revision"]
+    saved_root = store.save({
+        "revision": rev3,
+        "obsidian": {
+            "enabled": True,
+            "vault_path": str(vault),
+            "root_folder": "",
+        },
+    })
+    assert saved_root["obsidian"]["root_folder"] == ""
+    loaded_root = load_config(config_path, env_path)
+    report2 = RadarPipeline(loaded_root, http_fetcher=lambda url, **kwargs: rss).run(
+        skip_llm=True, skip_notify=True, include_seen=True, date_str="2026-12-27"
+    )
+    assert report2.obsidian_report is not None
+    assert (vault / "Daily" / "2026-12-27.md").is_file()
+    assert not (vault / "Research Radar").exists()
+    assert list(outside.rglob("*.md")) == []
+
+
+def test_obsidian_custom_env_and_literal_migration(tmp_path: Path, monkeypatch):
+    vault = tmp_path / "Custom Vault"
+    vault.mkdir()
+    config_path = tmp_path / "config.yaml"
+    env_path = tmp_path / ".env"
+
+    # Case 1: custom ${MY_VAULT} env placeholder
+    cfg = default_config_dict()
+    cfg["obsidian"]["vault_path"] = "${MY_VAULT}"
+    save_config(cfg, config_path)
+    env_path.write_text(f'MY_VAULT="{vault}"\n', encoding="utf-8")
+    store = ConfigStore(config_path, env_path)
+    assert store.meta()["obsidian"]["vault_env_name"] == "MY_VAULT"
+    assert store.read()["obsidian"]["vault_path"] == str(vault)
+    store.save({"revision": store.read()["revision"], "obsidian": {"enabled": True, "vault_path": str(vault), "root_folder": "Notes"}})
+    assert "${MY_VAULT}" in config_path.read_text(encoding="utf-8")
+    assert load_env_file(env_path, override=True)["MY_VAULT"] == str(vault)
+
+    # Case 2: literal vault_path in YAML reads back and migrates to .env on save
+    cfg2 = default_config_dict()
+    cfg2["obsidian"]["vault_path"] = str(vault)
+    cfg2["obsidian"]["root_folder"] = "Existing Folder"
+    save_config(cfg2, config_path)
+    env_path.unlink()
+    store2 = ConfigStore(config_path, env_path)
+    assert store2.meta()["obsidian"]["vault_path_source"] == "literal"
+    assert store2.read()["obsidian"]["vault_path"] == str(vault)
+    store2.save({"revision": store2.read()["revision"], "obsidian": {"enabled": True, "vault_path": str(vault), "root_folder": "Existing Folder"}})
+    assert "${OBSIDIAN_VAULT_PATH}" in config_path.read_text(encoding="utf-8")
+    assert str(vault) not in config_path.read_text(encoding="utf-8")
+    assert load_env_file(env_path, override=True)["OBSIDIAN_VAULT_PATH"] == str(vault)
