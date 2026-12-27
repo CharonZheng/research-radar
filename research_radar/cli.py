@@ -395,20 +395,23 @@ def cmd_fetch(args: argparse.Namespace) -> int:
         save_cache=not args.no_cache,
         include_seen=bool(args.include_seen),
     )
+    elapsed = (
+        pipeline.last_fetch_report.elapsed_seconds
+        if pipeline.last_fetch_report is not None
+        else None
+    )
     if args.json:
-        print(
-            json.dumps(
-                {
-                    "count": len(items),
-                    "errors": errors,
-                    "items": [i.to_dict() for i in items],
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
+        payload: Dict[str, Any] = {
+            "count": len(items),
+            "errors": errors,
+            "items": [i.to_dict() for i in items],
+        }
+        if elapsed is not None:
+            payload["elapsed_seconds"] = elapsed
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
-        print(f"Fetched {len(items)} item(s).")
+        timing = f" in {elapsed:.2f}s" if elapsed is not None else ""
+        print(f"Fetched {len(items)} item(s){timing}.")
         for err in errors:
             print(f"[WARN] {err}", file=sys.stderr)
     return 0
@@ -448,6 +451,9 @@ def _print_run_report(report, print_markdown: bool = False) -> None:
     print(
         f"{prefix}Digest {d.date} ({d.selected_items_count} items, generator={d.generated_by})"
     )
+    if getattr(report, "fetch_elapsed_seconds", None) is not None:
+        err_note = f", {len(report.fetch_errors)} source warning(s)" if report.fetch_errors else ""
+        print(f"{prefix}Fetch: {report.fetch_elapsed_seconds:.2f}s{err_note}")
     if report.digest_path:
         print(f"Saved digest: {report.digest_path}")
     for err in report.fetch_errors:

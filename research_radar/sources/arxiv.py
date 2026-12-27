@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import urllib.parse
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -195,13 +196,36 @@ class ArxivSource(SourcePlugin):
         return items
 
     def _fetch_category(
-        self, cat: str, donors: List[str], max_items: int, prefer_new: bool
+        self,
+        cat: str,
+        donors: List[str],
+        max_items: int,
+        prefer_new: bool,
+        rss_cache: Optional[Dict[str, Tuple[Optional[str], Optional[str]]]] = None,
     ) -> Tuple[List[NewsItem], Optional[str]]:
         errors: List[str] = []
+        cache = rss_cache if rss_cache is not None else {}
+        rss_timeout = int(self.config.get("rss_timeout", self.config.get("timeout", 12)))
+        api_timeout = int(self.config.get("api_timeout", self.config.get("timeout", 15)))
+        retries = max(1, int(self.config.get("retries", 2)))
+
+        def _get_rss(target_cat: str, timeout: int) -> str:
+            if target_cat in cache:
+                cached_xml, cached_err = cache[target_cat]
+                if cached_xml is None:
+                    raise RuntimeError(cached_err or "cached rss failure")
+                return cached_xml
+            try:
+                xml_data = self.http_fetcher(ARXIV_RSS.format(target_cat), timeout=timeout, retries=1)
+                cache[target_cat] = (xml_data, None)
+                return xml_data
+            except Exception as exc:
+                cache[target_cat] = (None, str(exc))
+                raise
 
         # Stage 1: Direct RSS
         try:
-            xml = self.http_fetcher(ARXIV_RSS.format(cat), timeout=45, retries=2)
+            xml = _get_rss(cat, timeout=rss_timeout)
             items = self._parse_rss(xml, cat=cat, limit=400)
             if items:
                 return self._trim(items, max_items, prefer_new), None
@@ -214,7 +238,7 @@ class ArxivSource(SourcePlugin):
             if donor == cat:
                 continue
             try:
-                xml = self.http_fetcher(ARXIV_RSS.format(donor), timeout=60, retries=2)
+                xml = _get_rss(donor, timeout=rss_timeout)
                 buckets = self._parse_rss_buckets(xml)
                 items = buckets.get(cat) or []
                 if items:
@@ -232,7 +256,7 @@ class ArxivSource(SourcePlugin):
                     "max_results": min(100, max(max_items * 3, 40)),
                 }
             )
-            xml = self.http_fetcher(f"{ARXIV_API}?{q}", timeout=90, retries=3)
+            xml = self.http_fetcher(f"{ARXIV_API}?{q}", timeout=api_timeout, retries=retries)
             items = self._parse_atom(xml, cat=cat, limit=100)
             if items:
                 return self._trim(items, max_items, prefer_new), None
@@ -242,7 +266,7 @@ class ArxivSource(SourcePlugin):
 
         # Stage 4: HTML /list/<cat>/new fallback
         try:
-            html = self.http_fetcher(ARXIV_LIST.format(cat), timeout=60, retries=2)
+            html = self.http_fetcher(ARXIV_LIST.format(cat), timeout=rss_timeout, retries=1)
             items = self._parse_listing(html, cat=cat, limit=max(max_items * 2, 30))
             if items:
                 return self._trim(items, max_items, prefer_new), None
@@ -270,12 +294,37 @@ class ArxivSource(SourcePlugin):
         query = str(self.config.get("query") or "").strip()
         max_per_cat = int(self.config.get("max_items_per_cat", 12))
         prefer_new = bool(self.config.get("prefer_new", True))
+        rss_timeout = int(self.config.get("rss_timeout", self.config.get("timeout", 12)))
+        api_timeout = int(self.config.get("api_timeout", self.config.get("timeout", 15)))
+        retries = max(1, int(self.config.get("retries", 2)))
 
         all_items: List[NewsItem] = []
         errors: List[str] = []
+        rss_cache: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
+
+        if len(cats) > 1:
+            def _prefetch_rss(target_cat: str) -> Tuple[str, Optional[str], Optional[str]]:
+                try:
+                    return (
+                        target_cat,
+                        self.http_fetcher(ARXIV_RSS.format(target_cat), timeout=rss_timeout, retries=1),
+                        None,
+                    )
+                except Exception as exc:
+                    return target_cat, None, str(exc)
+
+            with ThreadPoolExecutor(max_workers=min(2, len(cats))) as ex:
+                for target_cat, xml_data, err_msg in ex.map(_prefetch_rss, cats):
+                    rss_cache[target_cat] = (xml_data, err_msg)
 
         for cat in cats:
-            items, err = self._fetch_category(cat, donors=cats, max_items=max_per_cat, prefer_new=prefer_new)
+            items, err = self._fetch_category(
+                cat,
+                donors=cats,
+                max_items=max_per_cat,
+                prefer_new=prefer_new,
+                rss_cache=rss_cache,
+            )
             all_items.extend(items)
             if err:
                 errors.append(err)
@@ -290,7 +339,7 @@ class ArxivSource(SourcePlugin):
                         "max_results": max_per_cat * 2,
                     }
                 )
-                xml = self.http_fetcher(f"{ARXIV_API}?{q}", timeout=90, retries=3)
+                xml = self.http_fetcher(f"{ARXIV_API}?{q}", timeout=api_timeout, retries=retries)
                 q_items = self._parse_atom(xml, cat="query", limit=max_per_cat)
                 all_items.extend(q_items)
             except Exception as exc:
