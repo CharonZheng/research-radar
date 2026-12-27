@@ -15,7 +15,11 @@ from research_radar.notifiers import NotifyResult, dispatch_notifications
 from research_radar.notifiers.base import PostJsonFn
 from research_radar.obsidian import ObsidianWikiWriter, ObsidianWriteReport
 from research_radar.scheduler.daemon import resolve_tz
-from research_radar.sources import fetch_all_sources
+from research_radar.sources import (
+    DEFAULT_FETCH_MAX_WORKERS,
+    FetchBatchReport,
+    fetch_all_sources_with_metrics,
+)
 from research_radar.sources.base import FetchFn
 from research_radar.state import StateStore
 
@@ -27,6 +31,7 @@ class PipelineRunReport:
     obsidian_report: Optional[ObsidianWriteReport] = None
     notify_results: List[NotifyResult] = field(default_factory=list)
     fetch_errors: List[str] = field(default_factory=list)
+    fetch_elapsed_seconds: Optional[float] = None
     dry_run: bool = False
 
 
@@ -47,6 +52,7 @@ class RadarPipeline:
         )
         self.http_fetcher = http_fetcher
         self.post_fn = post_fn
+        self.last_fetch_report: Optional[FetchBatchReport] = None
 
     def today_str(self) -> str:
         tz = resolve_tz(str(self.config.app.get("timezone") or "Asia/Shanghai"))
@@ -57,12 +63,17 @@ class RadarPipeline:
         save_cache: bool = True,
         include_seen: bool = False,
     ) -> Tuple[List[NewsItem], List[str]]:
-        raw_items, errors = fetch_all_sources(
+        fetch_cfg = self.config.fetch
+        fetch_report = fetch_all_sources_with_metrics(
             self.config.sources,
             window_days=int(self.config.app.get("window_days", 7)),
             recent_hours=int(self.config.app.get("recent_hours", 48)),
+            max_workers=int(fetch_cfg.get("max_workers", DEFAULT_FETCH_MAX_WORKERS)),
             http_fetcher=self.http_fetcher,
+            fetch_config=fetch_cfg,
         )
+        self.last_fetch_report = fetch_report
+        raw_items, errors = fetch_report.items, fetch_report.errors
         deduped = deduplicate_items(
             raw_items,
             state=self.state,
@@ -140,6 +151,7 @@ class RadarPipeline:
         include_seen: bool = False,
         date_str: Optional[str] = None,
     ) -> PipelineRunReport:
+        fetch_elapsed: Optional[float] = None
         if from_cache:
             cached = self.state.load_fetched_cache()
             items = cached["items"]
@@ -149,6 +161,8 @@ class RadarPipeline:
                 save_cache=not dry_run,
                 include_seen=include_seen,
             )
+            if self.last_fetch_report is not None:
+                fetch_elapsed = self.last_fetch_report.elapsed_seconds
 
         digest = self.summarize(
             items=items,
@@ -183,6 +197,7 @@ class RadarPipeline:
             obsidian_report=obs_report,
             notify_results=notify_results,
             fetch_errors=fetch_errors,
+            fetch_elapsed_seconds=fetch_elapsed,
             dry_run=dry_run,
         )
 

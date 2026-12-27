@@ -14,6 +14,15 @@ app:
   recent_hours: 48           # Prefer items published within N hours
   dedup_days: 30             # Remember pushed items for N days to avoid repeats
 
+# Optional HTTP fetch concurrency, timeout, retry & ArXiv rate-limit tuning
+fetch:
+  max_workers: 8             # Bounded parallel workers across distinct sources
+  timeout: 10                # Default per-request total timeout (seconds); per-source `timeout` overrides
+  connect_timeout: 5         # Fast fail on unreachable hosts (curl --connect-timeout)
+  retries: 2                 # Total attempts (2 = 1 initial + 1 retry via curl --retry 1)
+  retry_delay: 1.0           # Retry backoff delay (seconds, capped at 2s)
+  arxiv_min_interval: 1.0    # Polite per-host minimum interval (seconds) for export.arxiv.org API queries
+
 # -----------------------------------------------------------------------------
 # 1. Research Domains & Topics (关键词、排除词、分类权重)
 # -----------------------------------------------------------------------------

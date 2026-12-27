@@ -129,11 +129,12 @@ class RssSource(SourcePlugin):
     def fetch(self) -> Tuple[List[NewsItem], List[str]]:
         url = str(self.config.get("url") or "").strip()
         max_items = int(self.config.get("max_items", 15))
-        timeout = int(self.config.get("timeout", 45))
+        timeout = int(self.config.get("timeout", 10))
+        retries = max(1, int(self.config.get("retries", 2)))
         if not url:
             return [], [f"RSS source `{self.source_id}` missing url"]
         try:
-            xml_text = self.http_fetcher(url, timeout=timeout, retries=2)
+            xml_text = self.http_fetcher(url, timeout=timeout, retries=retries)
             return self.parse_feed(xml_text, max_items=max_items), []
         except Exception as exc:
             return [], [f"RSS `{self.source_name}` ({url}): {exc}"]

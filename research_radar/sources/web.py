@@ -139,12 +139,13 @@ class WebSource(SourcePlugin):
     def fetch(self) -> Tuple[List[NewsItem], List[str]]:
         url = str(self.config.get("url") or "").strip()
         max_items = int(self.config.get("max_items", 15))
-        timeout = int(self.config.get("timeout", 45))
+        timeout = int(self.config.get("timeout", 10))
+        retries = max(1, int(self.config.get("retries", 2)))
         fmt = str(self.config.get("response_format") or "html").lower()
         if not url:
             return [], [f"Web source `{self.source_id}` missing url"]
         try:
-            body = self.http_fetcher(url, timeout=timeout, retries=2)
+            body = self.http_fetcher(url, timeout=timeout, retries=retries)
             if fmt == "json":
                 return self.parse_json(body, base_url=url, max_items=max_items), []
             return self.parse_html(body, base_url=url, max_items=max_items), []

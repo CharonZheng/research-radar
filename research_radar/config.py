@@ -221,6 +221,14 @@ def default_config_dict() -> Dict[str, Any]:
             "recent_hours": 48,
             "dedup_days": 30,
         },
+        "fetch": {
+            "max_workers": 8,
+            "timeout": 10,
+            "connect_timeout": 5,
+            "retries": 2,
+            "retry_delay": 1.0,
+            "arxiv_min_interval": 1.0,
+        },
         "topics": [],
         "sources": [
             {
@@ -305,6 +313,10 @@ class AppConfig:
         return self.raw["app"]
 
     @property
+    def fetch(self) -> Dict[str, Any]:
+        return self.raw.get("fetch") or {}
+
+    @property
     def topics(self) -> List[Dict[str, Any]]:
         return self.raw.get("topics") or []
 
@@ -360,6 +372,25 @@ class AppConfig:
                 errors.append(f"ArXiv source `{sid}` requires `categories` or `query`.")
             elif stype in ("rss", "web") and not src.get("url"):
                 errors.append(f"Source `{sid}` of type `{stype}` requires `url`.")
+
+        # Validate fetch concurrency / timeout / retry settings
+        fetch_cfg = self.fetch
+        for int_key in ("max_workers", "timeout", "connect_timeout", "retries"):
+            val = fetch_cfg.get(int_key)
+            if val is not None:
+                try:
+                    if int(val) < 1:
+                        errors.append(f"fetch.{int_key} must be >= 1.")
+                except (TypeError, ValueError):
+                    errors.append(f"fetch.{int_key} must be an integer.")
+        for float_key in ("retry_delay", "arxiv_min_interval"):
+            val = fetch_cfg.get(float_key)
+            if val is not None:
+                try:
+                    if float(val) < 0:
+                        errors.append(f"fetch.{float_key} must be >= 0.")
+                except (TypeError, ValueError):
+                    errors.append(f"fetch.{float_key} must be a number.")
 
         # Validate schedule times
         sched = self.schedule
